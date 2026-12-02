@@ -152,21 +152,27 @@ private fun printPartyStatement(
     val html = """
         <html><head><meta charset="UTF-8">
         <style>
-        body{font-family:sans-serif;direction:rtl;padding:20px}
-        h2{text-align:center}
-        table{width:100%;border-collapse:collapse}
-        th,td{border:1px solid #777;padding:7px;text-align:center}
+        @page{size:A4;margin:15mm}
+        body{font-family:sans-serif;direction:rtl;padding:20px;color:#202938}
+        h2{text-align:center;font-size:24px;margin-bottom:8px}
+        .subtitle{text-align:center;color:#64748b;margin-bottom:24px}
+        .summary{background:#f1f5f9;padding:12px;border-radius:8px;margin:16px 0}
+        table{width:100%;border-collapse:collapse;margin-top:18px}
+        th{background:#1e3a5f;color:white}
+        th,td{border:1px solid #cbd5e1;padding:9px;text-align:center}
+        tr:nth-child(even){background:#f8fafc}
+        .footer{margin-top:30px;text-align:center;color:#64748b;font-size:12px}
         </style></head><body>
-        <h2>كشف حساب: ${partyName.htmlEscape()}</h2>
+        <h2>بقالتي</h2><div class="subtitle">كشف حساب: ${partyName.htmlEscape()}</div>
         <p>الفترة: ${fromDate.ifBlank { "البداية" }} إلى ${toDate.ifBlank { "النهاية" }}</p>
-        <p>الرصيد السابق: ${statementMoney(openingBalance)}</p>
+        <div class="summary"><p>الرصيد السابق: ${statementMoney(openingBalance)}</p>
         <p>إجمالي الزيادة: ${statementMoney(totalIncrease)}</p>
         <p>إجمالي النقصان: ${statementMoney(totalDecrease)}</p>
-        <p>الرصيد الختامي: ${statementMoney(closingBalance)}</p>
+        <p><b>الرصيد الختامي: ${statementMoney(closingBalance)}</b></p></div>
         <table><tr><th>التاريخ</th><th>البيان</th>
         <th>زيادة</th><th>نقصان</th><th>الرصيد</th></tr>
         $rows
-        </table>
+        </table><div class="footer">تم استخراج الكشف من نظام بقالتي المحاسبي</div>
         </body></html>
     """.trimIndent()
 
