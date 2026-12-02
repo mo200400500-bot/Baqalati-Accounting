@@ -12,3 +12,11 @@ local.properties
 google-services.json
 secrets.properties
 .DS_Store
+
+# Android / Gradle
+.gradle/
+**/build/
+local.properties
+*.iml
+.idea/
+.DS_Store
