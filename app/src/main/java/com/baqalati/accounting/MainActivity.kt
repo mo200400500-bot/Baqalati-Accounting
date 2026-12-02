@@ -139,6 +139,7 @@ private fun DataScreen(db: BaqalatiDatabase, screen: String, revision: Int, modi
     var phone by remember(screen) { mutableStateOf("") }
     var selectedProduct by remember(screen) { mutableStateOf<Product?>(null) }
     var selectedParty by remember(screen) { mutableStateOf<Party?>(null) }
+    var statementParty by remember(screen) { mutableStateOf<Party?>(null) }
     var invoiceQty by remember(screen) { mutableStateOf("1") }
     var invoicePrice by remember(screen) { mutableStateOf("") }
     var paid by remember(screen) { mutableStateOf("0") }
@@ -232,12 +233,64 @@ private fun DataScreen(db: BaqalatiDatabase, screen: String, revision: Int, modi
             }
             "customers", "suppliers" -> {
                 val type = if(screen=="customers") "CUSTOMER" else "SUPPLIER"
-                Text(if(type=="CUSTOMER") "إضافة عميل" else "إضافة مورد", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
-                Field("الاسم *",name,{name=it}); Field("رقم الهاتف",phone,{phone=it})
-                Button(onClick = { runCatching { db.addParty(name,phone,type) }.onSuccess { onSaved("تم حفظ الحساب") }.onFailure { error=it.message ?: "تعذر الحفظ" } }, modifier = Modifier.fillMaxWidth()) { Text("حفظ") }
+                Text(if(type=="CUSTOMER") "إضافة عميل" else "إضافة مورد",
+                    fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
+                Field("الاسم *",name,{name=it})
+                Field("رقم الهاتف",phone,{phone=it})
+                Button(onClick = {
+                    runCatching { db.addParty(name,phone,type) }
+                        .onSuccess {
+                            name = ""
+                            phone = ""
+                            onSaved("تم حفظ الحساب")
+                        }
+                        .onFailure { error=it.message ?: "تعذر الحفظ" }
+                }, modifier = Modifier.fillMaxWidth()) { Text("حفظ الحساب") }
+
                 val list = if(type=="CUSTOMER") customers else suppliers
                 Text("الحسابات (${list.size})", fontWeight = FontWeight.Bold)
-                list.forEach { Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) { Text(it.name,fontWeight=FontWeight.Bold); Text("${it.phone}   |   الرصيد: ${money(it.balance)}") } } }
+                list.forEach { party ->
+                    Card(
+                        Modifier.fillMaxWidth().clickable {
+                            statementParty = if(statementParty?.id == party.id) null else party
+                        },
+                        colors = CardDefaults.cardColors(
+                            containerColor = if(statementParty?.id == party.id)
+                                MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.surfaceVariant
+                        )
+                    ) {
+                        Column(Modifier.padding(12.dp)) {
+                            Text(party.name,fontWeight=FontWeight.Bold)
+                            Text("${party.phone} | الرصيد: ${money(party.balance)}")
+                            Text("اضغط لعرض كشف الحساب", style=MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+
+                statementParty?.let { party ->
+                    Text("كشف حساب: ${party.name}", fontWeight=FontWeight.Bold,
+                        style=MaterialTheme.typography.titleLarge)
+                    val entries = db.partyStatement(party.id)
+                    if(entries.isEmpty()) {
+                        Text("لا توجد حركات مسجلة لهذا الحساب")
+                    } else {
+                        entries.forEach { entry ->
+                            Card(Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(12.dp)) {
+                                    Text(entry.description, fontWeight=FontWeight.Bold)
+                                    Text(entry.date)
+                                    Text(
+                                        "زيادة: ${money(entry.increase)} | إنقاص: ${money(entry.decrease)}"
+                                    )
+                                    Text("الرصيد بعد الحركة: ${money(entry.balance)}",
+                                        fontWeight=FontWeight.Bold,
+                                        color=MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                        }
+                    }
+                }
             }
             "sale", "purchase" -> {
                 Text(if(isSale) "فاتورة بيع جديدة" else "فاتورة شراء جديدة", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
@@ -297,12 +350,50 @@ private fun DataScreen(db: BaqalatiDatabase, screen: String, revision: Int, modi
                 list.forEach { inv -> Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) { Text(inv.number,fontWeight=FontWeight.Bold); Text("${inv.product} × ${qtyText(inv.qty)} بسعر ${money(inv.unitPrice)}"); Text("${inv.party.ifBlank { "بدون حساب" }} | ${inv.date}"); Text("الإجمالي ${money(inv.total)} — المدفوع ${money(inv.paid)} — المتبقي ${money(inv.total-inv.paid)}") } } }
             }
             "cash" -> {
-                Text("تسجيل حركة نقدية",fontWeight=FontWeight.Bold,style=MaterialTheme.typography.titleLarge)
-                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) { Button(onClick={cashType="IN"}) { Text(if(cashType=="IN") "✓ قبض" else "قبض") }; Button(onClick={cashType="OUT"}) { Text(if(cashType=="OUT") "✓ صرف" else "صرف") } }
-                Field("المبلغ",cashAmount,{cashAmount=it}); Field("البيان",note,{note=it})
-                Button(onClick={runCatching { db.addCash(cashType,cashAmount.toDouble(),note) }.fold({ onSaved("تم تسجيل حركة الصندوق") },{ error=it.message ?: "تعذر تسجيل الحركة" })}, modifier = Modifier.fillMaxWidth()) { Text("تسجيل الحركة") }
+                Text("تسجيل سند قبض أو صرف",fontWeight=FontWeight.Bold,
+                    style=MaterialTheme.typography.titleLarge)
+                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    Button(onClick={cashType="IN";selectedParty=null}) {
+                        Text(if(cashType=="IN") "✓ قبض" else "قبض")
+                    }
+                    Button(onClick={cashType="OUT";selectedParty=null}) {
+                        Text(if(cashType=="OUT") "✓ صرف" else "صرف")
+                    }
+                }
+                Field("المبلغ",cashAmount,{cashAmount=it})
+                Field("البيان",note,{note=it})
+
+                val cashParties = if(cashType=="IN") customers else suppliers
+                Text(
+                    if(cashType=="IN") "ربط سند القبض بعميل (اختياري)"
+                    else "ربط سند الصرف بمورد (اختياري)",
+                    fontWeight=FontWeight.Bold
+                )
+                TextButton(onClick={selectedParty=null}) {
+                    Text(if(selectedParty==null) "✓ حركة عامة غير مرتبطة" else "تسجيل كحركة عامة")
+                }
+                cashParties.forEach { party ->
+                    TextButton(onClick={selectedParty=party}) {
+                        Text(
+                            (if(selectedParty?.id==party.id) "✓ " else "") +
+                            "${party.name} — الرصيد ${money(party.balance)}"
+                        )
+                    }
+                }
+
+                Button(onClick={
+                    runCatching {
+                        db.addCash(cashType,cashAmount.toDouble(),note,selectedParty?.id)
+                    }.fold(
+                        { onSaved("تم تسجيل السند وتحديث الصندوق والحساب") },
+                        { error=it.message ?: "تعذر تسجيل الحركة" }
+                    )
+                }, modifier = Modifier.fillMaxWidth()) { Text("تسجيل السند") }
+
                 Text("آخر الحركات",fontWeight=FontWeight.Bold)
-                remember(revision) { db.cashEntries() }.forEach { e -> Text("${if(e.type=="IN") "قبض" else "صرف"} ${money(e.amount)} — ${e.note} (${e.date})") }
+                remember(revision) { db.cashEntries() }.forEach { e ->
+                    Text("${if(e.type=="IN") "قبض" else "صرف"} ${money(e.amount)} — ${e.note} (${e.date})")
+                }
             }
             "settlements" -> {
                 Text("تحصيل وسداد الأرصدة",fontWeight=FontWeight.Bold,style=MaterialTheme.typography.titleLarge)

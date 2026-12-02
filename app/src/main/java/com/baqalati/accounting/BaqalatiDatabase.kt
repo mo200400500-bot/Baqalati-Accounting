@@ -9,20 +9,61 @@ import java.util.Date
 import java.util.Locale
 
 /** Offline-first local store. Every document and its stock/cash/ledger effects commit atomically. */
-class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.db", null, 1) {
+class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.db", null, 2) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE products(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,sku TEXT NOT NULL DEFAULT '',unit TEXT NOT NULL DEFAULT 'حبة',cost REAL NOT NULL DEFAULT 0,price REAL NOT NULL DEFAULT 0,qty REAL NOT NULL DEFAULT 0,min_qty REAL NOT NULL DEFAULT 0,active INTEGER NOT NULL DEFAULT 1)")
         db.execSQL("CREATE TABLE parties(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,phone TEXT NOT NULL DEFAULT '',type TEXT NOT NULL CHECK(type IN ('CUSTOMER','SUPPLIER')),balance REAL NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE invoices(id INTEGER PRIMARY KEY AUTOINCREMENT,number TEXT NOT NULL UNIQUE,type TEXT NOT NULL,party_id INTEGER,product_id INTEGER NOT NULL,qty REAL NOT NULL,unit_price REAL NOT NULL,total REAL NOT NULL,paid REAL NOT NULL,cost_total REAL NOT NULL,created_at TEXT NOT NULL,FOREIGN KEY(party_id) REFERENCES parties(id),FOREIGN KEY(product_id) REFERENCES products(id))")
         db.execSQL("CREATE TABLE stock_movements(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id INTEGER NOT NULL,qty_change REAL NOT NULL,unit_cost REAL NOT NULL,source TEXT NOT NULL,source_id INTEGER NOT NULL,created_at TEXT NOT NULL)")
-        db.execSQL("CREATE TABLE cash_entries(id INTEGER PRIMARY KEY AUTOINCREMENT,type TEXT NOT NULL,amount REAL NOT NULL,note TEXT NOT NULL,source TEXT NOT NULL DEFAULT 'MANUAL',source_id INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL)")
+        db.execSQL("CREATE TABLE cash_entries(id INTEGER PRIMARY KEY AUTOINCREMENT,type TEXT NOT NULL,amount REAL NOT NULL,note TEXT NOT NULL,source TEXT NOT NULL DEFAULT 'MANUAL',source_id INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL,party_id INTEGER,party_type TEXT)")
         db.execSQL("CREATE TABLE journal_entries(id INTEGER PRIMARY KEY AUTOINCREMENT,source TEXT NOT NULL,source_id INTEGER NOT NULL,account TEXT NOT NULL,debit REAL NOT NULL DEFAULT 0,credit REAL NOT NULL DEFAULT 0,created_at TEXT NOT NULL)")
         db.execSQL("CREATE INDEX idx_invoice_date ON invoices(created_at)")
         db.execSQL("CREATE INDEX idx_stock_product ON stock_movements(product_id)")
         db.execSQL("CREATE INDEX idx_journal_source ON journal_entries(source,source_id)")
+        db.execSQL("CREATE INDEX idx_cash_party_date ON cash_entries(party_id,created_at)")
     }
     override fun onConfigure(db: SQLiteDatabase) { super.onConfigure(db); db.setForeignKeyConstraintsEnabled(true) }
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE cash_entries ADD COLUMN party_id INTEGER")
+            db.execSQL("ALTER TABLE cash_entries ADD COLUMN party_type TEXT")
+
+            // Link historical invoice payments to the invoice account.
+            db.execSQL("""
+                UPDATE cash_entries
+                SET party_id = (
+                    SELECT i.party_id FROM invoices i
+                    WHERE i.id = cash_entries.source_id
+                ),
+                party_type = (
+                    SELECT p.type
+                    FROM invoices i JOIN parties p ON p.id = i.party_id
+                    WHERE i.id = cash_entries.source_id
+                )
+                WHERE source IN ('SALE','PURCHASE')
+                  AND EXISTS (
+                    SELECT 1 FROM invoices i
+                    WHERE i.id = cash_entries.source_id
+                      AND i.party_id IS NOT NULL
+                  )
+            """.trimIndent())
+
+            // Historical settlement source_id stores the party id.
+            db.execSQL("""
+                UPDATE cash_entries
+                SET party_id = source_id,
+                    party_type = (
+                        SELECT type FROM parties WHERE id = cash_entries.source_id
+                    )
+                WHERE source = 'SETTLEMENT'
+                  AND EXISTS (
+                    SELECT 1 FROM parties WHERE id = cash_entries.source_id
+                  )
+            """.trimIndent())
+
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_cash_party_date ON cash_entries(party_id,created_at)")
+        }
+    }
 
     private fun now() = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
     private fun values(block: ContentValues.() -> Unit) = ContentValues().apply(block)
@@ -39,6 +80,68 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         return readableDatabase.rawQuery(sql, if(type==null) null else arrayOf(type)).use { c -> buildList { while(c.moveToNext()) add(Invoice(c.getLong(0),c.getString(1),c.getString(2),c.getString(3),c.getString(4),c.getDouble(5),c.getDouble(6),c.getDouble(7),c.getDouble(8),c.getString(9))) } }
     }
     fun cashEntries(): List<CashEntry> = readableDatabase.rawQuery("SELECT id,type,amount,note,created_at FROM cash_entries ORDER BY id DESC LIMIT 100", null).use { c -> buildList { while(c.moveToNext()) add(CashEntry(c.getLong(0),c.getString(1),c.getDouble(2),c.getString(3),c.getString(4))) } }
+    fun partyStatement(partyId: Long): List<PartyStatementEntry> {
+        val db = readableDatabase
+        val partyType = db.rawQuery(
+            "SELECT type FROM parties WHERE id=?",
+            arrayOf(partyId.toString())
+        ).use { c ->
+            if (!c.moveToFirst()) error("الحساب غير موجود")
+            c.getString(0)
+        }
+
+        val invoiceType = if (partyType == "CUSTOMER") "SALE" else "PURCHASE"
+        val rows = db.rawQuery("""
+            SELECT created_at, description, kind, increase, decrease
+            FROM (
+                SELECT i.created_at AS created_at,
+                       i.number AS description,
+                       'INVOICE' AS kind,
+                       i.total AS increase,
+                       0.0 AS decrease,
+                       i.id AS event_id,
+                       0 AS event_order
+                FROM invoices i
+                WHERE i.party_id=? AND i.type=?
+
+                UNION ALL
+
+                SELECT c.created_at AS created_at,
+                       c.note AS description,
+                       'CASH' AS kind,
+                       0.0 AS increase,
+                       c.amount AS decrease,
+                       c.id AS event_id,
+                       1 AS event_order
+                FROM cash_entries c
+                WHERE c.party_id=? AND c.party_type=?
+            )
+            ORDER BY created_at ASC, event_order ASC, event_id ASC
+        """.trimIndent(), arrayOf(
+            partyId.toString(), invoiceType, partyId.toString(), partyType
+        )).use { c ->
+            buildList {
+                var balance = 0.0
+                while (c.moveToNext()) {
+                    val increase = c.getDouble(3)
+                    val decrease = c.getDouble(4)
+                    balance += increase - decrease
+                    add(
+                        PartyStatementEntry(
+                            c.getString(0),
+                            c.getString(1),
+                            c.getString(2),
+                            increase,
+                            decrease,
+                            balance
+                        )
+                    )
+                }
+            }
+        }
+        return rows
+    }
+
     fun dashboard(): Dashboard {
         val db = readableDatabase
         return Dashboard(db.scalar("SELECT COALESCE(SUM(qty*cost),0) FROM products WHERE active=1"), db.scalar("SELECT COALESCE(SUM(CASE WHEN type='IN' THEN amount ELSE -amount END),0) FROM cash_entries"), db.scalar("SELECT COALESCE(SUM(total),0) FROM invoices WHERE type='SALE' AND date(created_at)=date('now','localtime')"), db.scalar("SELECT COALESCE(SUM(balance),0) FROM parties WHERE type='CUSTOMER'"), db.scalar("SELECT COALESCE(SUM(balance),0) FROM parties WHERE type='SUPPLIER'"), db.scalar("SELECT COUNT(*) FROM products WHERE active=1 AND qty<=min_qty").toInt())
@@ -91,7 +194,18 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
             db.update("products",values { put("qty",p.third+change);if(type=="PURCHASE") put("cost",newCost) },"id=?",arrayOf(productId.toString()))
             db.insertOrThrow("stock_movements",null,values { put("product_id",productId);put("qty_change",change);put("unit_cost",if(type=="PURCHASE") unitPrice else p.first);put("source",type);put("source_id",id);put("created_at",stamp) })
             if(partyId!=null) db.execSQL("UPDATE parties SET balance=balance+? WHERE id=?",arrayOf(total-paid,partyId))
-            if(paid>0) db.insertOrThrow("cash_entries",null,values { put("type",if(type=="SALE") "IN" else "OUT");put("amount",paid);put("note",if(type=="SALE") "تحصيل فاتورة $number" else "سداد فاتورة $number");put("source",type);put("source_id",id);put("created_at",stamp) })
+            if(paid>0) db.insertOrThrow("cash_entries",null,values {
+                put("type",if(type=="SALE") "IN" else "OUT")
+                put("amount",paid)
+                put("note",if(type=="SALE") "تحصيل فاتورة $number" else "سداد فاتورة $number")
+                put("source",type)
+                put("source_id",id)
+                put("created_at",stamp)
+                if(partyId != null) {
+                    put("party_id",partyId)
+                    put("party_type",customerOrSupplier)
+                }
+            })
             if(type=="PURCHASE") {
                 journal(db,"INVOICE_PURCHASE",id,"INVENTORY",total,0.0,stamp); journal(db,"INVOICE_PURCHASE",id,"CASH",0.0,paid,stamp); journal(db,"INVOICE_PURCHASE",id,"SUPPLIERS_PAYABLE",0.0,total-paid,stamp)
             } else {
@@ -107,34 +221,88 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         db.insertOrThrow("journal_entries",null,values { put("source",source);put("source_id",id);put("account",account);put("debit",debit);put("credit",credit);put("created_at",stamp) })
     }
     fun settleParty(partyId: Long, amount: Double) {
-        require(amount > 0)
-        val db=writableDatabase; db.beginTransaction()
-        try {
-            val party=db.rawQuery("SELECT type,balance FROM parties WHERE id=?",arrayOf(partyId.toString())).use { c -> if(!c.moveToFirst()) error("الحساب غير موجود"); Pair(c.getString(0),c.getDouble(1)) }
-            if(amount>party.second+0.000001) error("المبلغ أكبر من الرصيد المستحق")
-            val isCustomer=party.first=="CUSTOMER"; val stamp=now()
-            db.execSQL("UPDATE parties SET balance=balance-? WHERE id=?",arrayOf(amount,partyId))
-            val cashId=db.insertOrThrow("cash_entries",null,values { put("type",if(isCustomer) "IN" else "OUT");put("amount",amount);put("note",if(isCustomer) "تحصيل من عميل" else "سداد لمورد");put("source","SETTLEMENT");put("source_id",partyId);put("created_at",stamp) })
-            journal(db,"SETTLEMENT",cashId,if(isCustomer) "CASH" else "SUPPLIERS_PAYABLE",amount,0.0,stamp)
-            journal(db,"SETTLEMENT",cashId,if(isCustomer) "CUSTOMERS_RECEIVABLE" else "CASH",0.0,amount,stamp)
-            assertBalanced(db,"SETTLEMENT",cashId)
-            db.setTransactionSuccessful()
-        } finally { db.endTransaction() }
+        addCash(
+            type = run {
+                val type = writableDatabase.rawQuery(
+                    "SELECT type FROM parties WHERE id=?",
+                    arrayOf(partyId.toString())
+                ).use { c ->
+                    if (!c.moveToFirst()) error("الحساب غير موجود")
+                    c.getString(0)
+                }
+                if (type == "CUSTOMER") "IN" else "OUT"
+            },
+            amount = amount,
+            note = "تسوية رصيد",
+            partyId = partyId
+        )
     }
+
     private fun assertBalanced(db: SQLiteDatabase, source: String, id: Long) {
         val totals=db.rawQuery("SELECT COALESCE(SUM(debit),0),COALESCE(SUM(credit),0) FROM journal_entries WHERE source=? AND source_id=?",arrayOf(source,id.toString())).use { c -> c.moveToFirst(); Pair(c.getDouble(0),c.getDouble(1)) }
         check(kotlin.math.abs(totals.first-totals.second)<0.000001) { "القيد المحاسبي غير متوازن" }
     }
-    fun addCash(type: String, amount: Double, note: String) {
+    fun addCash(type: String, amount: Double, note: String, partyId: Long? = null) {
         require((type=="IN" || type=="OUT") && amount>0 && note.isNotBlank())
-        val db=writableDatabase; db.beginTransaction()
+        val db = writableDatabase
+        db.beginTransaction()
         try {
-            val stamp=now(); val id=db.insertOrThrow("cash_entries",null,values { put("type",type);put("amount",amount);put("note",note.trim());put("source","MANUAL");put("created_at",stamp) })
-            journal(db,"CASH_MANUAL",id,if(type=="IN") "CASH" else "EXPENSE",amount,0.0,stamp)
-            journal(db,"CASH_MANUAL",id,if(type=="IN") "OTHER_INCOME" else "CASH",0.0,amount,stamp)
-            assertBalanced(db,"CASH_MANUAL",id)
+            val stamp = now()
+            var partyType: String? = null
+
+            if (partyId != null) {
+                val party = db.rawQuery(
+                    "SELECT type,balance FROM parties WHERE id=?",
+                    arrayOf(partyId.toString())
+                ).use { c ->
+                    if (!c.moveToFirst()) error("الحساب غير موجود")
+                    Pair(c.getString(0), c.getDouble(1))
+                }
+
+                val expectedType = if (type == "IN") "CUSTOMER" else "SUPPLIER"
+                if (party.first != expectedType) {
+                    error(if (type == "IN") "سند القبض يجب أن يرتبط بعميل" else "سند الصرف يجب أن يرتبط بمورد")
+                }
+                if (amount > party.second + 0.000001) {
+                    error("المبلغ أكبر من الرصيد المستحق")
+                }
+                partyType = party.first
+                db.execSQL(
+                    "UPDATE parties SET balance=balance-? WHERE id=?",
+                    arrayOf(amount, partyId)
+                )
+            }
+
+            val id = db.insertOrThrow("cash_entries", null, values {
+                put("type", type)
+                put("amount", amount)
+                put("note", note.trim())
+                put("source", if (partyId == null) "MANUAL" else "SETTLEMENT")
+                put("source_id", if (partyId == null) 0 else partyId)
+                put("created_at", stamp)
+                if (partyId != null) {
+                    put("party_id", partyId)
+                    put("party_type", partyType)
+                }
+            })
+
+            if (partyId != null && partyType == "CUSTOMER") {
+                journal(db, "CASH_MANUAL", id, "CASH", amount, 0.0, stamp)
+                journal(db, "CASH_MANUAL", id, "CUSTOMERS_RECEIVABLE", 0.0, amount, stamp)
+            } else if (partyId != null && partyType == "SUPPLIER") {
+                journal(db, "CASH_MANUAL", id, "SUPPLIERS_PAYABLE", amount, 0.0, stamp)
+                journal(db, "CASH_MANUAL", id, "CASH", 0.0, amount, stamp)
+            } else {
+                journal(db, "CASH_MANUAL", id, if(type=="IN") "CASH" else "EXPENSE", amount, 0.0, stamp)
+                journal(db, "CASH_MANUAL", id, if(type=="IN") "OTHER_INCOME" else "CASH", 0.0, amount, stamp)
+            }
+
+            assertBalanced(db, "CASH_MANUAL", id)
             db.setTransactionSuccessful()
-        } finally { db.endTransaction() }
+        } finally {
+            db.endTransaction()
+        }
+    }
     }
 }
 
@@ -142,4 +310,5 @@ data class Product(val id:Long,val name:String,val sku:String,val unit:String,va
 data class Party(val id:Long,val name:String,val phone:String,val balance:Double)
 data class Invoice(val id:Long,val number:String,val type:String,val party:String,val product:String,val qty:Double,val unitPrice:Double,val total:Double,val paid:Double,val date:String)
 data class CashEntry(val id:Long,val type:String,val amount:Double,val note:String,val date:String)
+data class PartyStatementEntry(val date:String,val description:String,val kind:String,val increase:Double,val decrease:Double,val balance:Double)
 data class Dashboard(val stockValue:Double,val cash:Double,val todaySales:Double,val customerDebt:Double,val supplierDebt:Double,val lowStock:Int)
