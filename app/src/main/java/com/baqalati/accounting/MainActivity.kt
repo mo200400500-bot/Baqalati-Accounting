@@ -685,27 +685,11 @@ private fun DataScreen(db: BaqalatiDatabase, screen: String, revision: Int, modi
                 }
 
                 statementParty?.let { party ->
-                    Text("كشف حساب: ${party.name}", fontWeight=FontWeight.Bold,
-                        style=MaterialTheme.typography.titleLarge)
-                    val entries = db.partyStatement(party.id)
-                    if(entries.isEmpty()) {
-                        Text("لا توجد حركات مسجلة لهذا الحساب")
-                    } else {
-                        entries.forEach { entry ->
-                            Card(Modifier.fillMaxWidth()) {
-                                Column(Modifier.padding(12.dp)) {
-                                    Text(entry.description, fontWeight=FontWeight.Bold)
-                                    Text(entry.date)
-                                    Text(
-                                        "زيادة: ${money(entry.increase)} | إنقاص: ${money(entry.decrease)}"
-                                    )
-                                    Text("الرصيد بعد الحركة: ${money(entry.balance)}",
-                                        fontWeight=FontWeight.Bold,
-                                        color=MaterialTheme.colorScheme.primary)
-                                }
-                            }
-                        }
-                    }
+                    PartyStatementScreen(
+                        db = db,
+                        party = party,
+                        onBack = { statementParty = null }
+                    )
                 }
             }
             "sale", "purchase" -> {

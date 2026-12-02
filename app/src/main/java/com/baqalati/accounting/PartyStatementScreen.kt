@@ -1,0 +1,189 @@
+package com.baqalati.accounting
+
+import android.content.Context
+import android.print.PrintAttributes
+import android.print.PrintManager
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import java.util.Locale
+
+@Composable
+fun PartyStatementScreen(
+    db: BaqalatiDatabase,
+    party: Party,
+    onBack: () -> Unit
+) {
+    var fromDate by remember(party.id) { mutableStateOf("") }
+    var toDate by remember(party.id) { mutableStateOf("") }
+    val context = LocalContext.current
+
+    val allEntries = remember(party.id) { db.partyStatement(party.id) }
+    val previousBalance = allEntries
+        .filter { fromDate.isNotBlank() && it.date.take(10) < fromDate }
+        .sumOf { it.increase - it.decrease }
+
+    val entries = allEntries.filter {
+        val date = it.date.take(10)
+        (fromDate.isBlank() || date >= fromDate) &&
+        (toDate.isBlank() || date <= toDate)
+    }
+
+    val totalIncrease = entries.sumOf { it.increase }
+    val totalDecrease = entries.sumOf { it.decrease }
+    val closingBalance = previousBalance + totalIncrease - totalDecrease
+
+    Column(
+        modifier = Modifier.fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+    ) {
+        TextButton(onClick = onBack) { Text("رجوع") }
+        Text("كشف حساب ${party.name}", style = MaterialTheme.typography.headlineSmall)
+        Spacer(Modifier.height(12.dp))
+
+        OutlinedTextField(
+            value = fromDate,
+            onValueChange = { fromDate = it },
+            label = { Text("من تاريخ (YYYY-MM-DD)") },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true
+        )
+        OutlinedTextField(
+            value = toDate,
+            onValueChange = { toDate = it },
+            label = { Text("إلى تاريخ (YYYY-MM-DD)") },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true
+        )
+
+        Spacer(Modifier.height(12.dp))
+        SummaryLine("الرصيد السابق", previousBalance)
+        SummaryLine("إجمالي الزيادة", totalIncrease)
+        SummaryLine("إجمالي النقصان", totalDecrease)
+        SummaryLine("الرصيد الختامي", closingBalance)
+
+        Spacer(Modifier.height(12.dp))
+        Button(
+            onClick = {
+                printPartyStatement(
+                    context, party.name, fromDate, toDate,
+                    previousBalance, entries
+                )
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("طباعة / حفظ PDF")
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Text("تفاصيل الحركات", style = MaterialTheme.typography.titleLarge)
+        var runningBalance = previousBalance
+
+        if (entries.isEmpty()) {
+            Text("لا توجد حركات في الفترة المحددة")
+        }
+
+        entries.forEach { entry ->
+            runningBalance += entry.increase - entry.decrease
+            Card(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+            ) {
+                Column(Modifier.padding(12.dp)) {
+                    Text(entry.description, style = MaterialTheme.typography.titleMedium)
+                    Text(entry.date)
+                    Text("زيادة: ${statementMoney(entry.increase)}")
+                    Text("نقصان: ${statementMoney(entry.decrease)}")
+                    Text("الرصيد التراكمي: ${statementMoney(runningBalance)}")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SummaryLine(label: String, value: Double) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(label)
+        Text(statementMoney(value))
+    }
+}
+
+private fun statementMoney(value: Double): String =
+    String.format(Locale.US, "%,.2f", value)
+
+
+private fun printPartyStatement(
+    context: Context,
+    partyName: String,
+    fromDate: String,
+    toDate: String,
+    openingBalance: Double,
+    entries: List<PartyStatementEntry>
+) {
+    val rows = StringBuilder()
+    var balance = openingBalance
+
+    entries.forEach { entry ->
+        balance += entry.increase - entry.decrease
+        rows.append(
+            "<tr><td>${entry.date.htmlEscape()}</td>" +
+            "<td>${entry.description.htmlEscape()}</td>" +
+            "<td>${statementMoney(entry.increase)}</td>" +
+            "<td>${statementMoney(entry.decrease)}</td>" +
+            "<td>${statementMoney(balance)}</td></tr>"
+        )
+    }
+
+    val totalIncrease = entries.sumOf { it.increase }
+    val totalDecrease = entries.sumOf { it.decrease }
+    val closingBalance = openingBalance + totalIncrease - totalDecrease
+
+    val html = """
+        <html><head><meta charset="UTF-8">
+        <style>
+        body{font-family:sans-serif;direction:rtl;padding:20px}
+        h2{text-align:center}
+        table{width:100%;border-collapse:collapse}
+        th,td{border:1px solid #777;padding:7px;text-align:center}
+        </style></head><body>
+        <h2>كشف حساب: ${partyName.htmlEscape()}</h2>
+        <p>الفترة: ${fromDate.ifBlank { "البداية" }} إلى ${toDate.ifBlank { "النهاية" }}</p>
+        <p>الرصيد السابق: ${statementMoney(openingBalance)}</p>
+        <p>إجمالي الزيادة: ${statementMoney(totalIncrease)}</p>
+        <p>إجمالي النقصان: ${statementMoney(totalDecrease)}</p>
+        <p>الرصيد الختامي: ${statementMoney(closingBalance)}</p>
+        <table><tr><th>التاريخ</th><th>البيان</th>
+        <th>زيادة</th><th>نقصان</th><th>الرصيد</th></tr>
+        $rows
+        </table>
+        </body></html>
+    """.trimIndent()
+
+    val webView = WebView(context)
+    webView.webViewClient = object : WebViewClient() {
+        override fun onPageFinished(view: WebView, url: String) {
+            val manager = context.getSystemService(Context.PRINT_SERVICE) as PrintManager
+            manager.print(
+                "كشف حساب $partyName",
+                view.createPrintDocumentAdapter("كشف الحساب"),
+                PrintAttributes.Builder().build()
+            )
+        }
+    }
+    webView.loadDataWithBaseURL(null, html, "text/HTML", "UTF-8", null)
+}
+
+private fun String.htmlEscape(): String =
+    replace("&", "&amp;").replace("<", "&lt;")
+        .replace(">", "&gt;").replace("\"", "&quot;")
