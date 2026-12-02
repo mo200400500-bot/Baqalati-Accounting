@@ -7,299 +7,221 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
+    private lateinit var database: BaqalatiDatabase
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent {
-            MaterialTheme {
-                BaqalatiApp()
-            }
-        }
+        database = BaqalatiDatabase(this)
+        setContent { MaterialTheme { BaqalatiApp(database) } }
     }
+    override fun onDestroy() { if (::database.isInitialized) database.close(); super.onDestroy() }
 }
 
-data class DashboardSection(
-    val title: String,
-    val description: String,
-    val details: List<String>
-)
-
-private val dashboardSections = listOf(
-    DashboardSection(
-        "المبيعات",
-        "إدارة فواتير وعمليات البيع",
-        listOf("فاتورة بيع جديدة", "سجل فواتير المبيعات", "مرتجعات المبيعات")
-    ),
-    DashboardSection(
-        "المشتريات",
-        "إدارة المشتريات والموردين",
-        listOf("فاتورة شراء جديدة", "سجل المشتريات", "إدارة الموردين")
-    ),
-    DashboardSection(
-        "المخزون",
-        "الأصناف والكميات وحركة المخزون",
-        listOf("قائمة الأصناف", "إضافة صنف جديد", "حركة المخزون", "تنبيه نقص المخزون")
-    ),
-    DashboardSection(
-        "العملاء والديون",
-        "حسابات العملاء والمبالغ المستحقة",
-        listOf("قائمة العملاء", "إضافة عميل", "ديون العملاء", "سجل السداد")
-    ),
-    DashboardSection(
-        "التقارير",
-        "ملخص النشاط والأرباح",
-        listOf("تقرير المبيعات", "تقرير المشتريات", "تقرير المخزون", "ملخص الأرباح")
-    ),
-    DashboardSection(
-        "الصندوق والمحاسبة",
-        "إدارة النقدية والحسابات",
-        listOf("رصيد الصندوق", "حركة النقدية", "المصروفات", "الإيرادات")
-    )
+private data class MenuItem(val title: String, val description: String, val screen: String)
+private val menuItems = listOf(
+    MenuItem("الأصناف والمخزون", "إضافة الأصناف ومتابعة الكميات", "products"),
+    MenuItem("فاتورة بيع جديدة", "بيع صنف وتحديث المخزون والصندوق", "sale"),
+    MenuItem("فواتير المبيعات", "سجل آخر فواتير البيع", "sales"),
+    MenuItem("فاتورة شراء جديدة", "شراء صنف وتحديث المخزون والمورد", "purchase"),
+    MenuItem("فواتير المشتريات", "سجل آخر فواتير الشراء", "purchases"),
+    MenuItem("العملاء والديون", "حسابات العملاء والأرصدة المدينة", "customers"),
+    MenuItem("الموردون", "حسابات الموردين والأرصدة المستحقة", "suppliers"),
+    MenuItem("الصندوق", "حركة المقبوضات والمدفوعات", "cash"),
+    MenuItem("تحصيل وسداد الديون", "تحصيل أرصدة العملاء وسداد الموردين", "settlements"),
+    MenuItem("التقارير", "ملخص المخزون والمبيعات والذمم", "reports")
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BaqalatiApp() {
-    var currentSection by remember { mutableStateOf<DashboardSection?>(null) }
-    var currentItem by remember { mutableStateOf<String?>(null) }
-
-    fun goBack() {
-        if (currentItem != null) {
-            currentItem = null
+fun BaqalatiApp(db: BaqalatiDatabase) {
+    var screen by remember { mutableStateOf("home") }
+    var revision by remember { mutableIntStateOf(0) }
+    var message by remember { mutableStateOf("") }
+    val title = menuItems.firstOrNull { it.screen == screen }?.title ?: "بقالتي"
+    BackHandler(enabled = screen != "home") { screen = "home"; message = "" }
+    Scaffold(topBar = {
+        TopAppBar(title = { Text(title, fontWeight = FontWeight.Bold) }, navigationIcon = {
+            if (screen != "home") TextButton(onClick = { screen = "home"; message = "" }) { Text("الرئيسية") }
+        })
+    }) { padding ->
+        if (screen == "home") {
+            HomeScreen(db, revision, message, onOpen = { screen = it; message = "" }, modifier = Modifier.padding(padding))
         } else {
-            currentSection = null
+            DataScreen(db, screen, revision, modifier = Modifier.padding(padding),
+                onSaved = { text -> revision++; message = text; screen = "home" })
         }
     }
+}
 
-    BackHandler(enabled = currentSection != null) {
-        goBack()
+@Composable
+private fun HomeScreen(db: BaqalatiDatabase, revision: Int, message: String, onOpen: (String) -> Unit, modifier: Modifier = Modifier) {
+    val summary = remember(revision) { db.dashboard() }
+    Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("نظام إدارة البقالة", fontSize = 23.sp, fontWeight = FontWeight.Bold)
+        Text("لوحة متابعة محلية — تعمل دون اتصال بالإنترنت", color = MaterialTheme.colorScheme.secondary)
+        if (message.isNotBlank()) Text(message, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            MetricCard("مبيعات اليوم", money(summary.todaySales), Modifier.weight(1f))
+            MetricCard("الصندوق", money(summary.cash), Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            MetricCard("قيمة المخزون", money(summary.stockValue), Modifier.weight(1f))
+            MetricCard("نقص المخزون", summary.lowStock.toInt().toString(), Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            MetricCard("ديون العملاء", money(summary.customerDebt), Modifier.weight(1f))
+            MetricCard("مستحقات الموردين", money(summary.supplierDebt), Modifier.weight(1f))
+        }
+        Spacer(Modifier.height(4.dp))
+        menuItems.forEach { item ->
+            Card(Modifier.fillMaxWidth().clickable { onOpen(item.screen) }, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                Column(Modifier.padding(16.dp)) {
+                    Text(item.title, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                    Text(item.description, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+        Text("تنبيه: النسخة الحالية تحفظ بيانات هذا الجهاز محلياً. المزامنة السحابية وتعدد المتاجر غير مفعّلين بعد.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
     }
+}
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = currentItem
-                            ?: currentSection?.title
-                            ?: "بقالتي",
-                        fontWeight = FontWeight.Bold
-                    )
-                },
-                navigationIcon = {
-                    if (currentSection != null) {
-                        TextButton(onClick = { goBack() }) {
-                            Text("رجوع")
-                        }
+@Composable
+private fun MetricCard(label: String, value: String, modifier: Modifier = Modifier) {
+    Card(modifier) { Column(Modifier.padding(12.dp)) { Text(label, style = MaterialTheme.typography.bodySmall); Text(value, fontWeight = FontWeight.Bold, fontSize = 17.sp) } }
+}
+
+@Composable
+private fun DataScreen(db: BaqalatiDatabase, screen: String, revision: Int, modifier: Modifier = Modifier, onSaved: (String) -> Unit) {
+    var name by remember(screen) { mutableStateOf("") }
+    var sku by remember(screen) { mutableStateOf("") }
+    var unit by remember(screen) { mutableStateOf("حبة") }
+    var cost by remember(screen) { mutableStateOf("0") }
+    var price by remember(screen) { mutableStateOf("0") }
+    var qty by remember(screen) { mutableStateOf("0") }
+    var minQty by remember(screen) { mutableStateOf("0") }
+    var phone by remember(screen) { mutableStateOf("") }
+    var selectedProduct by remember(screen) { mutableStateOf<Product?>(null) }
+    var selectedParty by remember(screen) { mutableStateOf<Party?>(null) }
+    var invoiceQty by remember(screen) { mutableStateOf("1") }
+    var invoicePrice by remember(screen) { mutableStateOf("") }
+    var paid by remember(screen) { mutableStateOf("0") }
+    var cashAmount by remember(screen) { mutableStateOf("") }
+    var settlementAmount by remember(screen) { mutableStateOf("") }
+    var settlementType by remember(screen) { mutableStateOf("CUSTOMER") }
+    var cashType by remember(screen) { mutableStateOf("OUT") }
+    var note by remember(screen) { mutableStateOf("") }
+    var error by remember(screen) { mutableStateOf("") }
+    val products = remember(revision) { db.products() }
+    val customers = remember(revision) { db.parties("CUSTOMER") }
+    val suppliers = remember(revision) { db.parties("SUPPLIER") }
+    val isPurchase = screen == "purchase"
+    val isSale = screen == "sale"
+    val partyList = if (isPurchase) suppliers else customers
+
+    Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+        when (screen) {
+            "products" -> {
+                Text("إضافة صنف", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
+                Field("اسم الصنف *", name, { name = it }); Field("الباركود / الرمز", sku, { sku = it }); Field("الوحدة", unit, { unit = it })
+                Field("تكلفة الوحدة", cost, { cost = it }); Field("سعر البيع", price, { price = it }); Field("رصيد افتتاحي", qty, { qty = it }); Field("حد التنبيه", minQty, { minQty = it })
+                Button(onClick = { runCatching { db.addProduct(name,sku,unit,cost.toDouble(),price.toDouble(),qty.toDouble(),minQty.toDouble()) }.onSuccess { onSaved("تم حفظ الصنف وتسجيل رصيده الافتتاحي") }.onFailure { error = it.message ?: "تعذر حفظ الصنف" } }, modifier = Modifier.fillMaxWidth()) { Text("حفظ الصنف") }
+                Text("الأصناف المسجلة (${products.size})", fontWeight = FontWeight.Bold)
+                products.forEach { ProductRow(it) }
+            }
+            "customers", "suppliers" -> {
+                val type = if(screen=="customers") "CUSTOMER" else "SUPPLIER"
+                Text(if(type=="CUSTOMER") "إضافة عميل" else "إضافة مورد", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
+                Field("الاسم *",name,{name=it}); Field("رقم الهاتف",phone,{phone=it})
+                Button(onClick = { runCatching { db.addParty(name,phone,type) }.onSuccess { onSaved("تم حفظ الحساب") }.onFailure { error=it.message ?: "تعذر الحفظ" } }, modifier = Modifier.fillMaxWidth()) { Text("حفظ") }
+                val list = if(type=="CUSTOMER") customers else suppliers
+                Text("الحسابات (${list.size})", fontWeight = FontWeight.Bold)
+                list.forEach { Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) { Text(it.name,fontWeight=FontWeight.Bold); Text("${it.phone}   |   الرصيد: ${money(it.balance)}") } } }
+            }
+            "sale", "purchase" -> {
+                Text(if(isSale) "فاتورة بيع جديدة" else "فاتورة شراء جديدة", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
+                Text("1. اختر الصنف", fontWeight = FontWeight.Bold)
+                products.forEach { p -> Card(Modifier.fillMaxWidth().clickable { selectedProduct=p; invoicePrice=if(isSale) p.price.toString() else p.cost.toString() }, colors=CardDefaults.cardColors(containerColor=if(selectedProduct?.id==p.id) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant)) { Column(Modifier.padding(10.dp)) { Text(p.name,fontWeight=FontWeight.Bold); Text("المتاح: ${qtyText(p.qty)} ${p.unit} | ${if(isSale) "سعر البيع" else "التكلفة"}: ${money(if(isSale) p.price else p.cost)}") } } }
+                Text("2. اختر ${if(isSale) "العميل" else "المورد"} (اختياري)", fontWeight=FontWeight.Bold)
+                partyList.forEach { party -> TextButton(onClick={selectedParty=party}) { Text((if(selectedParty?.id==party.id) "✓ " else "")+party.name+" — رصيد "+money(party.balance)) } }
+                TextButton(onClick={selectedParty=null}) { Text("بدون حساب / نقدي") }
+                Text("3. تفاصيل الفاتورة",fontWeight=FontWeight.Bold)
+                Field("الكمية",invoiceQty,{invoiceQty=it}); Field("سعر الوحدة",invoicePrice,{invoicePrice=it}); Field("المدفوع الآن",paid,{paid=it})
+                val total = (invoiceQty.toDoubleOrNull() ?: 0.0)*(invoicePrice.toDoubleOrNull() ?: 0.0)
+                Text("الإجمالي: ${money(total)}   |   المتبقي: ${money((total-(paid.toDoubleOrNull()?:0.0)).coerceAtLeast(0.0))}",fontWeight=FontWeight.Bold)
+                Button(onClick = { runCatching { val p=selectedProduct ?: error("اختر صنفاً أولاً"); db.createInvoice(if(isSale) "SALE" else "PURCHASE",selectedParty?.id,p.id,invoiceQty.toDouble(),invoicePrice.toDouble(),paid.toDouble()) }.onSuccess { onSaved(if(isSale) "تم ترحيل فاتورة البيع وتحديث المخزون والصندوق والقيود" else "تم ترحيل فاتورة الشراء وتحديث المخزون والمورد والقيود") }.onFailure { error=it.message ?: "تعذر إنشاء الفاتورة" } }, modifier = Modifier.fillMaxWidth()) { Text("حفظ وترحيل الفاتورة") }
+            }
+            "sales", "purchases" -> {
+                val list = remember(revision,screen) { db.invoices(if(screen=="sales") "SALE" else "PURCHASE") }
+                Text("آخر الفواتير (${list.size})",fontWeight=FontWeight.Bold)
+                list.forEach { inv -> Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) { Text(inv.number,fontWeight=FontWeight.Bold); Text("${inv.product} × ${qtyText(inv.qty)} بسعر ${money(inv.unitPrice)}"); Text("${inv.party.ifBlank { "بدون حساب" }} | ${inv.date}"); Text("الإجمالي ${money(inv.total)} — المدفوع ${money(inv.paid)} — المتبقي ${money(inv.total-inv.paid)}") } } }
+            }
+            "cash" -> {
+                Text("تسجيل حركة نقدية",fontWeight=FontWeight.Bold,style=MaterialTheme.typography.titleLarge)
+                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) { Button(onClick={cashType="IN"}) { Text(if(cashType=="IN") "✓ قبض" else "قبض") }; Button(onClick={cashType="OUT"}) { Text(if(cashType=="OUT") "✓ صرف" else "صرف") } }
+                Field("المبلغ",cashAmount,{cashAmount=it}); Field("البيان",note,{note=it})
+                Button(onClick={runCatching { db.addCash(cashType,cashAmount.toDouble(),note) }.fold({ onSaved("تم تسجيل حركة الصندوق") },{ error=it.message ?: "تعذر تسجيل الحركة" })}, modifier = Modifier.fillMaxWidth()) { Text("تسجيل الحركة") }
+                Text("آخر الحركات",fontWeight=FontWeight.Bold)
+                remember(revision) { db.cashEntries() }.forEach { e -> Text("${if(e.type=="IN") "قبض" else "صرف"} ${money(e.amount)} — ${e.note} (${e.date})") }
+            }
+            "settlements" -> {
+                Text("تحصيل وسداد الأرصدة",fontWeight=FontWeight.Bold,style=MaterialTheme.typography.titleLarge)
+                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    Button(onClick={settlementType="CUSTOMER";selectedParty=null}) { Text(if(settlementType=="CUSTOMER") "✓ تحصيل عميل" else "تحصيل عميل") }
+                    Button(onClick={settlementType="SUPPLIER";selectedParty=null}) { Text(if(settlementType=="SUPPLIER") "✓ سداد مورد" else "سداد مورد") }
+                }
+                val settlementParties = if(settlementType=="CUSTOMER") customers else suppliers
+                settlementParties.forEach { party ->
+                    Card(Modifier.fillMaxWidth().clickable { selectedParty=party }, colors=CardDefaults.cardColors(containerColor=if(selectedParty?.id==party.id) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant)) {
+                        Column(Modifier.padding(12.dp)) { Text(party.name,fontWeight=FontWeight.Bold); Text("الرصيد المستحق: ${money(party.balance)}") }
                     }
                 }
-            )
-        }
-    ) { padding ->
-        when {
-            currentItem != null && currentSection != null -> {
-                FeatureScreen(
-                    padding = padding,
-                    section = currentSection!!,
-                    item = currentItem!!
-                )
+                Field("مبلغ التحصيل / السداد",settlementAmount,{settlementAmount=it})
+                Button(onClick={runCatching { val p=selectedParty ?: error("اختر الحساب أولاً"); db.settleParty(p.id,settlementAmount.toDouble()) }.onSuccess { onSaved("تم تسجيل التحصيل / السداد وتحديث الصندوق والرصيد") }.onFailure { error=it.message ?: "تعذر تسجيل العملية" }}, modifier = Modifier.fillMaxWidth()) { Text("تأكيد العملية") }
             }
-
-            currentSection != null -> {
-                SectionContent(
-                    padding = padding,
-                    section = currentSection!!,
-                    onItemClick = { currentItem = it }
-                )
-            }
-
-            else -> {
-                DashboardContent(
-                    padding = padding,
-                    onSectionClick = { currentSection = it }
-                )
+            "reports" -> {
+                val d = remember(revision) { db.dashboard() }
+                Text("ملخص النشاط",fontWeight=FontWeight.Bold,style=MaterialTheme.typography.titleLarge)
+                ReportLine("مبيعات اليوم",d.todaySales); ReportLine("رصيد الصندوق",d.cash); ReportLine("قيمة المخزون بالتكلفة",d.stockValue); ReportLine("ذمم العملاء",d.customerDebt); ReportLine("مستحقات الموردين",d.supplierDebt)
+                Text("عدد الأصناف تحت حد التنبيه: ${d.lowStock.toInt()}")
+                Text("الأرباح التفصيلية وتقارير الفترات والضريبة والمرتجعات تحتاج استكمال دورة القيود والتقارير قبل اعتمادها محاسبياً.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.secondary)
             }
         }
     }
 }
 
-@Composable
-fun DashboardContent(
-    padding: PaddingValues,
-    onSectionClick: (DashboardSection) -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(padding)
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(
-            text = "نظام إدارة البقالة",
-            fontSize = 22.sp,
-            fontWeight = FontWeight.Bold
-        )
-
-        Text(
-            text = "مرحباً بك في بقالتي",
-            style = MaterialTheme.typography.bodyLarge
-        )
-
-        dashboardSections.forEach { section ->
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onSectionClick(section) },
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant
-                )
-            ) {
-                Column(modifier = Modifier.padding(18.dp)) {
-                    Text(
-                        text = section.title,
-                        fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Text(
-                        text = section.description,
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Text(
-                        text = "اضغط لفتح القسم",
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(top = 8.dp)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun SectionContent(
-    padding: PaddingValues,
-    section: DashboardSection,
-    onItemClick: (String) -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(padding)
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Text(
-            text = section.description,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold
-        )
-
-        section.details.forEach { item ->
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onItemClick(item) },
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant
-                )
-            ) {
-                Column(modifier = Modifier.padding(18.dp)) {
-                    Text(
-                        text = item,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "اضغط لفتح النافذة",
-                        color = MaterialTheme.colorScheme.primary,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(top = 6.dp)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun FeatureScreen(
-    padding: PaddingValues,
-    section: DashboardSection,
-    item: String
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(padding)
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        Text(
-            text = section.title,
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.secondary
-        )
-
-        Text(
-            text = item,
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold
-        )
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant
-            )
-        ) {
-            Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = "تم فتح النافذة بنجاح",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Text(
-                    text = "هذه شاشة مستقلة ضمن قسم ${section.title}."
-                )
-                Text(
-                    text = "سيتم تطوير وظائف هذه الشاشة وربطها بقاعدة البيانات في مراحل التنفيذ التالية.",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            }
-        }
-    }
-}
+@Composable private fun Field(label:String,value:String,onValue:(String)->Unit) { OutlinedTextField(value=value,onValueChange=onValue,label={Text(label)},modifier=Modifier.fillMaxWidth(),singleLine=true) }
+@Composable private fun ProductRow(p:Product) { Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) { Text(p.name,fontWeight=FontWeight.Bold); Text("${p.sku} | ${p.qty} ${p.unit} | تكلفة ${money(p.cost)} | بيع ${money(p.price)} | حد ${p.minQty}") } } }
+@Composable private fun ReportLine(label:String,value:Double) { Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) { Text(label); Text(money(value),fontWeight=FontWeight.Bold) } }
+private fun money(value:Double):String = String.format(Locale.US,"%,.2f",value)
+private fun qtyText(value:Double):String = String.format(Locale.US,"%.2f",value).trimEnd('0').trimEnd('.')
