@@ -1,6 +1,7 @@
 package com.baqalati.accounting
 
 import android.os.Bundle
+import android.content.SharedPreferences
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -50,7 +51,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         database = BaqalatiDatabase(this)
-        setContent { MaterialTheme { BaqalatiApp(database) } }
+        setContent { MaterialTheme { BaqalatiApp(database, getSharedPreferences("baqalati_settings", MODE_PRIVATE)) } }
     }
     override fun onDestroy() { if (::database.isInitialized) database.close(); super.onDestroy() }
 }
@@ -66,12 +67,14 @@ private val menuItems = listOf(
     MenuItem("الموردون", "حسابات الموردين والأرصدة المستحقة", "suppliers"),
     MenuItem("الصندوق", "حركة المقبوضات والمدفوعات", "cash"),
     MenuItem("تحصيل وسداد الديون", "تحصيل أرصدة العملاء وسداد الموردين", "settlements"),
-    MenuItem("التقارير", "ملخص المخزون والمبيعات والذمم", "reports")
+    MenuItem("التقارير", "ملخص المخزون والمبيعات والذمم", "reports"),
+    MenuItem("بيانات البقالة", "اسم النشاط وبيانات التواصل", "store"),
+    MenuItem("الإعدادات", "العملة وتفضيلات الفواتير", "settings")
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BaqalatiApp(db: BaqalatiDatabase) {
+fun BaqalatiApp(db: BaqalatiDatabase, prefs: SharedPreferences) {
     var screen by remember { mutableStateOf("home") }
     var revision by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf("") }
@@ -136,10 +139,31 @@ fun BaqalatiApp(db: BaqalatiDatabase) {
             if (screen == "home") {
                 HomeScreen(
                     db = db,
+                    storeName = prefs.getString("store_name", "").orEmpty().ifBlank { "بقالتي" },
                     revision = revision,
                     message = message,
                     onOpen = { screen = it; message = "" },
                     modifier = Modifier.padding(padding)
+                )
+            } else if (screen == "store") {
+                StoreProfileScreen(
+                    prefs = prefs,
+                    modifier = Modifier.padding(padding),
+                    onSaved = { text ->
+                        revision++
+                        message = text
+                        screen = "home"
+                    }
+                )
+            } else if (screen == "settings") {
+                SettingsScreen(
+                    prefs = prefs,
+                    modifier = Modifier.padding(padding),
+                    onSaved = { text ->
+                        revision++
+                        message = text
+                        screen = "home"
+                    }
                 )
             } else {
                 DataScreen(
@@ -161,6 +185,7 @@ fun BaqalatiApp(db: BaqalatiDatabase) {
 @Composable
 private fun HomeScreen(
     db: BaqalatiDatabase,
+    storeName: String,
     revision: Int,
     message: String,
     onOpen: (String) -> Unit,
@@ -183,7 +208,7 @@ private fun HomeScreen(
         ) {
             Column(Modifier.padding(20.dp)) {
                 Text(
-                    "مرحباً بك في بقالتي",
+                    "مرحباً بك في $storeName",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -367,6 +392,153 @@ private fun QuickActionCard(
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onTertiaryContainer
             )
+        }
+    }
+}
+
+
+@Composable
+private fun StoreProfileScreen(
+    prefs: SharedPreferences,
+    modifier: Modifier = Modifier,
+    onSaved: (String) -> Unit
+) {
+    var storeName by remember {
+        mutableStateOf(prefs.getString("store_name", "").orEmpty())
+    }
+    var address by remember {
+        mutableStateOf(prefs.getString("store_address", "").orEmpty())
+    }
+    var phone by remember {
+        mutableStateOf(prefs.getString("store_phone", "").orEmpty())
+    }
+    var phone2 by remember {
+        mutableStateOf(prefs.getString("store_phone2", "").orEmpty())
+    }
+    var error by remember { mutableStateOf("") }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            "بيانات البقالة",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold
+        )
+        Text(
+            "أدخل بيانات نشاطك التجاري. ستبقى محفوظة على هذا الجهاز.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        Field("اسم البقالة *", storeName, { storeName = it })
+        Field("العنوان", address, { address = it })
+        Field("رقم الهاتف", phone, { phone = it })
+        Field("رقم هاتف إضافي", phone2, { phone2 = it })
+
+        if (error.isNotBlank()) {
+            Text(error, color = MaterialTheme.colorScheme.error)
+        }
+
+        Button(
+            onClick = {
+                if (storeName.isBlank()) {
+                    error = "يرجى إدخال اسم البقالة"
+                } else {
+                    prefs.edit()
+                        .putString("store_name", storeName.trim())
+                        .putString("store_address", address.trim())
+                        .putString("store_phone", phone.trim())
+                        .putString("store_phone2", phone2.trim())
+                        .apply()
+                    error = ""
+                    onSaved("تم حفظ بيانات البقالة")
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("حفظ بيانات البقالة")
+        }
+    }
+}
+
+@Composable
+private fun SettingsScreen(
+    prefs: SharedPreferences,
+    modifier: Modifier = Modifier,
+    onSaved: (String) -> Unit
+) {
+    var currency by remember {
+        mutableStateOf(
+            prefs.getString("currency_name", "ريال يمني").orEmpty()
+        )
+    }
+    var receiptFooter by remember {
+        mutableStateOf(
+            prefs.getString("receipt_footer", "شكراً لتعاملكم معنا").orEmpty()
+        )
+    }
+    var error by remember { mutableStateOf("") }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            "إعدادات التطبيق",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold
+        )
+
+        Text(
+            "التفضيلات التالية تحفظ محلياً على الجهاز.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        Field("اسم العملة", currency, { currency = it })
+        Field("عبارة أسفل الفاتورة", receiptFooter, { receiptFooter = it })
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.secondaryContainer
+            )
+        ) {
+            Text(
+                "ستكون هذه التفضيلات متاحة لربطها بتنسيق الفواتير والتقارير في المراحل التالية.",
+                modifier = Modifier.padding(14.dp),
+                color = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+        }
+
+        if (error.isNotBlank()) {
+            Text(error, color = MaterialTheme.colorScheme.error)
+        }
+
+        Button(
+            onClick = {
+                if (currency.isBlank()) {
+                    error = "يرجى إدخال اسم العملة"
+                } else {
+                    prefs.edit()
+                        .putString("currency_name", currency.trim())
+                        .putString("receipt_footer", receiptFooter.trim())
+                        .apply()
+                    error = ""
+                    onSaved("تم حفظ الإعدادات")
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("حفظ الإعدادات")
         }
     }
 }
