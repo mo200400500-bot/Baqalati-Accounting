@@ -1,0 +1,14 @@
+.gradle/
+.idea/
+build/
+**/build/
+local.properties
+*.iml
+*.apk
+*.aab
+.env
+.env.*
+!.env.example
+google-services.json
+secrets.properties
+.DS_Store
