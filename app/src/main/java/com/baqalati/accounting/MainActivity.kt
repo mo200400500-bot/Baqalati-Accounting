@@ -22,6 +22,11 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -70,61 +75,300 @@ fun BaqalatiApp(db: BaqalatiDatabase) {
     var screen by remember { mutableStateOf("home") }
     var revision by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf("") }
+
     val title = menuItems.firstOrNull { it.screen == screen }?.title ?: "بقالتي"
-    BackHandler(enabled = screen != "home") { screen = "home"; message = "" }
-    Scaffold(topBar = {
-        TopAppBar(title = { Text(title, fontWeight = FontWeight.Bold) }, navigationIcon = {
-            if (screen != "home") TextButton(onClick = { screen = "home"; message = "" }) { Text("الرئيسية") }
-        })
-    }) { padding ->
-        if (screen == "home") {
-            HomeScreen(db, revision, message, onOpen = { screen = it; message = "" }, modifier = Modifier.padding(padding))
-        } else {
-            DataScreen(db, screen, revision, modifier = Modifier.padding(padding),
-                onSaved = { text ->
-                revision++
-                message = text
-                screen = if (screen == "products") "products" else "home"
-            })
+    val bottomItems = listOf(
+        Triple("الرئيسية", "home", "⌂"),
+        Triple("بيع", "sale", "🛒"),
+        Triple("الحسابات", "customers", "👥"),
+        Triple("التقارير", "reports", "▤")
+    )
+
+    BackHandler(enabled = screen != "home") {
+        screen = "home"
+        message = ""
+    }
+
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text(title, fontWeight = FontWeight.Bold)
+                            if (screen == "home") {
+                                Text(
+                                    "إدارة البقالة والمبيعات",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    },
+                    navigationIcon = {
+                        if (screen != "home") {
+                            TextButton(onClick = {
+                                screen = "home"
+                                message = ""
+                            }) {
+                                Text("الرئيسية")
+                            }
+                        }
+                    }
+                )
+            },
+            bottomBar = {
+                NavigationBar {
+                    bottomItems.forEach { item ->
+                        NavigationBarItem(
+                            selected = screen == item.second,
+                            onClick = {
+                                screen = item.second
+                                message = ""
+                            },
+                            icon = { Text(item.third, fontSize = 19.sp) },
+                            label = { Text(item.first) }
+                        )
+                    }
+                }
+            }
+        ) { padding ->
+            if (screen == "home") {
+                HomeScreen(
+                    db = db,
+                    revision = revision,
+                    message = message,
+                    onOpen = { screen = it; message = "" },
+                    modifier = Modifier.padding(padding)
+                )
+            } else {
+                DataScreen(
+                    db = db,
+                    screen = screen,
+                    revision = revision,
+                    modifier = Modifier.padding(padding),
+                    onSaved = { text ->
+                        revision++
+                        message = text
+                        screen = if (screen == "products") "products" else "home"
+                    }
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun HomeScreen(db: BaqalatiDatabase, revision: Int, message: String, onOpen: (String) -> Unit, modifier: Modifier = Modifier) {
+private fun HomeScreen(
+    db: BaqalatiDatabase,
+    revision: Int,
+    message: String,
+    onOpen: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
     val summary = remember(revision) { db.dashboard() }
-    Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("نظام إدارة البقالة", fontSize = 23.sp, fontWeight = FontWeight.Bold)
-        Text("لوحة متابعة محلية — تعمل دون اتصال بالإنترنت", color = MaterialTheme.colorScheme.secondary)
-        if (message.isNotBlank()) Text(message, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.primaryContainer
+            )
+        ) {
+            Column(Modifier.padding(20.dp)) {
+                Text(
+                    "مرحباً بك في بقالتي",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "تابع مبيعاتك ومخزونك وحساباتك من مكان واحد",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    "البيانات محفوظة محلياً على هذا الجهاز",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            }
+        }
+
+        if (message.isNotBlank()) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer
+                )
+            ) {
+                Text(
+                    message,
+                    modifier = Modifier.padding(14.dp),
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        Text(
+            "ملخص النشاط",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold
+        )
+
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             MetricCard("مبيعات اليوم", money(summary.todaySales), Modifier.weight(1f))
             MetricCard("الصندوق", money(summary.cash), Modifier.weight(1f))
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             MetricCard("قيمة المخزون", money(summary.stockValue), Modifier.weight(1f))
-            MetricCard("نقص المخزون", summary.lowStock.toInt().toString(), Modifier.weight(1f))
+            MetricCard("نقص المخزون", summary.lowStock.toString(), Modifier.weight(1f))
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             MetricCard("ديون العملاء", money(summary.customerDebt), Modifier.weight(1f))
             MetricCard("مستحقات الموردين", money(summary.supplierDebt), Modifier.weight(1f))
         }
-        Spacer(Modifier.height(4.dp))
+
+        Text(
+            "العمليات السريعة",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            QuickActionCard("🛒", "فاتورة بيع", Modifier.weight(1f)) {
+                onOpen("sale")
+            }
+            QuickActionCard("📦", "فاتورة شراء", Modifier.weight(1f)) {
+                onOpen("purchase")
+            }
+            QuickActionCard("💵", "الصندوق", Modifier.weight(1f)) {
+                onOpen("cash")
+            }
+        }
+
+        Text(
+            "جميع الخدمات",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold
+        )
+
         menuItems.forEach { item ->
-            Card(Modifier.fillMaxWidth().clickable { onOpen(item.screen) }, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-                Column(Modifier.padding(16.dp)) {
-                    Text(item.title, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                    Text(item.description, style = MaterialTheme.typography.bodySmall)
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpen(item.screen) },
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            item.title,
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            item.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text(
+                        "‹",
+                        fontSize = 26.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
             }
         }
-        Text("تنبيه: النسخة الحالية تحفظ بيانات هذا الجهاز محلياً. المزامنة السحابية وتعدد المتاجر غير مفعّلين بعد.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+
+        Text(
+            "ملاحظة: النسخة الحالية تعمل محلياً. النسخ الاحتياطي والمزامنة السحابية ستضاف في مراحل لاحقة.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(vertical = 8.dp)
+        )
     }
 }
 
 @Composable
-private fun MetricCard(label: String, value: String, modifier: Modifier = Modifier) {
-    Card(modifier) { Column(Modifier.padding(12.dp)) { Text(label, style = MaterialTheme.typography.bodySmall); Text(value, fontWeight = FontWeight.Bold, fontSize = 17.sp) } }
+private fun MetricCard(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        modifier = modifier,
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer
+        )
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(14.dp)
+        ) {
+            Text(
+                label,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+            Spacer(Modifier.height(7.dp))
+            Text(
+                value,
+                fontWeight = FontWeight.Bold,
+                fontSize = 17.sp,
+                color = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickActionCard(
+    symbol: String,
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Card(
+        modifier = modifier.clickable(onClick = onClick),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.tertiaryContainer
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 16.dp, horizontal = 6.dp),
+            horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally
+        ) {
+            Text(symbol, fontSize = 23.sp)
+            Spacer(Modifier.height(7.dp))
+            Text(
+                label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onTertiaryContainer
+            )
+        }
+    }
 }
 
 @Composable
