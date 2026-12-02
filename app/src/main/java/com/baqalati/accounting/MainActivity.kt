@@ -3,21 +3,28 @@ package com.baqalati.accounting
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -35,31 +42,93 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+data class DashboardSection(
+    val title: String,
+    val description: String,
+    val details: List<String>
+)
+
+private val dashboardSections = listOf(
+    DashboardSection(
+        "المبيعات",
+        "إدارة فواتير وعمليات البيع",
+        listOf("فاتورة بيع جديدة", "سجل فواتير المبيعات", "مرتجعات المبيعات")
+    ),
+    DashboardSection(
+        "المشتريات",
+        "إدارة المشتريات والموردين",
+        listOf("فاتورة شراء جديدة", "سجل المشتريات", "إدارة الموردين")
+    ),
+    DashboardSection(
+        "المخزون",
+        "الأصناف والكميات وحركة المخزون",
+        listOf("قائمة الأصناف", "إضافة صنف جديد", "حركة المخزون", "تنبيه نقص المخزون")
+    ),
+    DashboardSection(
+        "العملاء والديون",
+        "حسابات العملاء والمبالغ المستحقة",
+        listOf("قائمة العملاء", "إضافة عميل", "ديون العملاء", "سجل السداد")
+    ),
+    DashboardSection(
+        "التقارير",
+        "ملخص النشاط والأرباح",
+        listOf("تقرير المبيعات", "تقرير المشتريات", "تقرير المخزون", "ملخص الأرباح")
+    ),
+    DashboardSection(
+        "الصندوق والمحاسبة",
+        "إدارة النقدية والحسابات",
+        listOf("رصيد الصندوق", "حركة النقدية", "المصروفات", "الإيرادات")
+    )
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BaqalatiApp() {
+    var currentSection by remember { mutableStateOf<DashboardSection?>(null) }
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
                     Text(
-                        text = "بقالتي",
+                        text = currentSection?.title ?: "بقالتي",
                         fontWeight = FontWeight.Bold
                     )
+                },
+                navigationIcon = {
+                    if (currentSection != null) {
+                        TextButton(onClick = { currentSection = null }) {
+                            Text("رجوع")
+                        }
+                    }
                 }
             )
         }
     ) { padding ->
-        DashboardContent(padding)
+        if (currentSection == null) {
+            DashboardContent(
+                padding = padding,
+                onSectionClick = { currentSection = it }
+            )
+        } else {
+            SectionContent(
+                padding = padding,
+                section = currentSection!!
+            )
+        }
     }
 }
 
 @Composable
-fun DashboardContent(padding: PaddingValues) {
+fun DashboardContent(
+    padding: PaddingValues,
+    onSectionClick: (DashboardSection) -> Unit
+) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(padding)
+            .verticalScroll(rememberScrollState())
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -75,32 +144,89 @@ fun DashboardContent(padding: PaddingValues) {
             style = MaterialTheme.typography.bodyLarge
         )
 
-        DashboardCard("المبيعات", "إدارة فواتير وعمليات البيع")
-        DashboardCard("المشتريات", "إدارة المشتريات والموردين")
-        DashboardCard("المخزون", "الأصناف والكميات وحركة المخزون")
-        DashboardCard("العملاء والديون", "حسابات العملاء والمبالغ المستحقة")
-        DashboardCard("التقارير", "ملخص النشاط والأرباح")
+        dashboardSections.forEach { section ->
+            DashboardCard(
+                section = section,
+                onClick = { onSectionClick(section) }
+            )
+        }
     }
 }
 
 @Composable
-fun DashboardCard(title: String, description: String) {
+fun DashboardCard(
+    section: DashboardSection,
+    onClick: () -> Unit
+) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceVariant
         )
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(modifier = Modifier.padding(18.dp)) {
             Text(
-                text = title,
+                text = section.title,
                 fontWeight = FontWeight.Bold,
                 style = MaterialTheme.typography.titleMedium
             )
             Text(
-                text = description,
+                text = section.description,
                 style = MaterialTheme.typography.bodyMedium
             )
+            Text(
+                text = "اضغط لفتح القسم",
+                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.padding(top = 8.dp)
+            )
         }
+    }
+}
+
+@Composable
+fun SectionContent(
+    padding: PaddingValues,
+    section: DashboardSection
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(padding)
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = section.description,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold
+        )
+
+        section.details.forEach { item ->
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant
+                )
+            ) {
+                Text(
+                    text = item,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                    style = MaterialTheme.typography.bodyLarge
+                )
+            }
+        }
+
+        Text(
+            text = "هذه واجهة القسم الأولية. سيتم ربط عناصرها بقاعدة البيانات والعمليات الفعلية في المراحل التالية.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.secondary,
+            modifier = Modifier.padding(top = 12.dp)
+        )
     }
 }
