@@ -304,7 +304,6 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         }
     }
     }
-}
 
 data class Product(val id:Long,val name:String,val sku:String,val unit:String,val cost:Double,val price:Double,val qty:Double,val minQty:Double)
 data class Party(val id:Long,val name:String,val phone:String,val balance:Double)
