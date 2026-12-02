@@ -4,6 +4,9 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -78,7 +81,11 @@ fun BaqalatiApp(db: BaqalatiDatabase) {
             HomeScreen(db, revision, message, onOpen = { screen = it; message = "" }, modifier = Modifier.padding(padding))
         } else {
             DataScreen(db, screen, revision, modifier = Modifier.padding(padding),
-                onSaved = { text -> revision++; message = text; screen = "home" })
+                onSaved = { text ->
+                revision++
+                message = text
+                screen = if (screen == "products") "products" else "home"
+            })
         }
     }
 }
@@ -141,7 +148,40 @@ private fun DataScreen(db: BaqalatiDatabase, screen: String, revision: Int, modi
     var cashType by remember(screen) { mutableStateOf("OUT") }
     var note by remember(screen) { mutableStateOf("") }
     var error by remember(screen) { mutableStateOf("") }
+    var successMessage by remember(screen) { mutableStateOf("") }
+    var productSearch by remember(screen) { mutableStateOf("") }
     val products = remember(revision) { db.products() }
+
+    val barcodeScanner = rememberLauncherForActivityResult(
+        contract = ScanContract()
+    ) { result ->
+        val scanned = result.contents?.trim().orEmpty()
+        if (scanned.isNotEmpty()) {
+            if (screen == "products") {
+                sku = scanned
+                error = ""
+            } else {
+                val found = products.firstOrNull {
+                    it.sku.equals(scanned, ignoreCase = true)
+                }
+                if (found == null) {
+                    error = "لا يوجد صنف مسجل بهذا الباركود: $scanned"
+                } else {
+                    selectedProduct = found
+                    invoicePrice = if (screen == "sale") found.price.toString()
+                                   else found.cost.toString()
+                    productSearch = scanned
+                    error = ""
+                }
+            }
+        }
+    }
+
+    val visibleProducts = products.filter {
+        productSearch.isBlank() ||
+        it.name.contains(productSearch.trim(), ignoreCase = true) ||
+        it.sku.contains(productSearch.trim(), ignoreCase = true)
+    }
     val customers = remember(revision) { db.parties("CUSTOMER") }
     val suppliers = remember(revision) { db.parties("SUPPLIER") }
     val isPurchase = screen == "purchase"
@@ -150,12 +190,43 @@ private fun DataScreen(db: BaqalatiDatabase, screen: String, revision: Int, modi
 
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+        if (successMessage.isNotBlank()) Text(successMessage, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
         when (screen) {
             "products" -> {
                 Text("إضافة صنف", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
-                Field("اسم الصنف *", name, { name = it }); Field("الباركود / الرمز", sku, { sku = it }); Field("الوحدة", unit, { unit = it })
-                Field("تكلفة الوحدة", cost, { cost = it }); Field("سعر البيع", price, { price = it }); Field("رصيد افتتاحي", qty, { qty = it }); Field("حد التنبيه", minQty, { minQty = it })
-                Button(onClick = { runCatching { db.addProduct(name,sku,unit,cost.toDouble(),price.toDouble(),qty.toDouble(),minQty.toDouble()) }.onSuccess { onSaved("تم حفظ الصنف وتسجيل رصيده الافتتاحي") }.onFailure { error = it.message ?: "تعذر حفظ الصنف" } }, modifier = Modifier.fillMaxWidth()) { Text("حفظ الصنف") }
+                Field("اسم الصنف *", name, { name = it })
+                Field("الباركود / الرمز", sku, { sku = it })
+                Button(onClick = {
+                    barcodeScanner.launch(
+                        ScanOptions().setPrompt("وجّه الكاميرا نحو باركود الصنف")
+                            .setBeepEnabled(false).setOrientationLocked(false)
+                    )
+                }, modifier = Modifier.fillMaxWidth()) { Text("مسح باركود بالكاميرا") }
+                Field("الوحدة", unit, { unit = it })
+                Field("تكلفة الوحدة", cost, { cost = it })
+                Field("سعر البيع", price, { price = it })
+                Field("رصيد افتتاحي", qty, { qty = it })
+                Field("حد التنبيه", minQty, { minQty = it })
+                Button(onClick = {
+                    runCatching {
+                        require(name.isNotBlank()) { "أدخل اسم الصنف" }
+                        db.addProduct(
+                            name, sku, unit,
+                            cost.toDoubleOrNull() ?: error("تكلفة الوحدة غير صحيحة"),
+                            price.toDoubleOrNull() ?: error("سعر البيع غير صحيح"),
+                            qty.toDoubleOrNull() ?: error("الرصيد الافتتاحي غير صحيح"),
+                            minQty.toDoubleOrNull() ?: error("حد التنبيه غير صحيح")
+                        )
+                    }.onSuccess {
+                        error = ""
+                        successMessage = "تم حفظ الصنف بنجاح. يمكنك إضافة صنف آخر."
+                        name = ""; sku = ""; cost = "0"; price = "0"
+                        qty = "0"; minQty = "0"; unit = "حبة"
+                        onSaved("تم حفظ الصنف")
+                    }.onFailure {
+                        error = it.message ?: "تعذر حفظ الصنف"
+                    }
+                }, modifier = Modifier.fillMaxWidth()) { Text("حفظ الصنف") }
                 Text("الأصناف المسجلة (${products.size})", fontWeight = FontWeight.Bold)
                 products.forEach { ProductRow(it) }
             }
@@ -170,8 +241,47 @@ private fun DataScreen(db: BaqalatiDatabase, screen: String, revision: Int, modi
             }
             "sale", "purchase" -> {
                 Text(if(isSale) "فاتورة بيع جديدة" else "فاتورة شراء جديدة", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
-                Text("1. اختر الصنف", fontWeight = FontWeight.Bold)
-                products.forEach { p -> Card(Modifier.fillMaxWidth().clickable { selectedProduct=p; invoicePrice=if(isSale) p.price.toString() else p.cost.toString() }, colors=CardDefaults.cardColors(containerColor=if(selectedProduct?.id==p.id) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant)) { Column(Modifier.padding(10.dp)) { Text(p.name,fontWeight=FontWeight.Bold); Text("المتاح: ${qtyText(p.qty)} ${p.unit} | ${if(isSale) "سعر البيع" else "التكلفة"}: ${money(if(isSale) p.price else p.cost)}") } } }
+                Text("1. ابحث عن الصنف بالاسم أو الباركود", fontWeight = FontWeight.Bold)
+                Field("بحث عن صنف أو أدخل الباركود", productSearch, { productSearch = it })
+                Button(onClick = {
+                    barcodeScanner.launch(
+                        ScanOptions().setPrompt("امسح باركود الصنف لاختياره")
+                            .setBeepEnabled(false).setOrientationLocked(false)
+                    )
+                }, modifier = Modifier.fillMaxWidth()) { Text("مسح الباركود واختيار الصنف") }
+
+                if (visibleProducts.isEmpty()) {
+                    Text(
+                        if (products.isEmpty()) "لا توجد أصناف محفوظة. أضف صنفاً أولاً من شاشة الأصناف والمخزون."
+                        else "لا يوجد صنف مطابق للبحث.",
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                visibleProducts.forEach { p ->
+                    Card(
+                        Modifier.fillMaxWidth().clickable {
+                            selectedProduct = p
+                            invoicePrice = if (isSale) p.price.toString() else p.cost.toString()
+                            error = ""
+                        },
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (selectedProduct?.id == p.id)
+                                MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.surfaceVariant
+                        )
+                    ) {
+                        Column(Modifier.padding(10.dp)) {
+                            Text(p.name, fontWeight = FontWeight.Bold)
+                            Text("الباركود: ${p.sku.ifBlank { "غير محدد" }}")
+                            Text("المتاح: ${qtyText(p.qty)} ${p.unit} | ${if(isSale) "سعر البيع" else "التكلفة"}: ${money(if(isSale) p.price else p.cost)}")
+                        }
+                    }
+                }
+                selectedProduct?.let {
+                    Text("الصنف المختار: ${it.name}", fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary)
+                }
                 Text("2. اختر ${if(isSale) "العميل" else "المورد"} (اختياري)", fontWeight=FontWeight.Bold)
                 partyList.forEach { party -> TextButton(onClick={selectedParty=party}) { Text((if(selectedParty?.id==party.id) "✓ " else "")+party.name+" — رصيد "+money(party.balance)) } }
                 TextButton(onClick={selectedParty=null}) { Text("بدون حساب / نقدي") }

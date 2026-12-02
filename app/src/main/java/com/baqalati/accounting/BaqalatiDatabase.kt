@@ -49,7 +49,16 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         writableDatabase.beginTransaction()
         try {
             val db=writableDatabase
-            val id=db.insertOrThrow("products",null,values { put("name",name.trim());put("sku",sku.trim());put("unit",unit.trim().ifBlank { "حبة" });put("cost",cost);put("price",price);put("qty",openingQty);put("min_qty",minQty) })
+            val cleanSku = sku.trim()
+            if (cleanSku.isNotEmpty()) {
+                db.rawQuery(
+                    "SELECT id FROM products WHERE active=1 AND lower(sku)=lower(?) LIMIT 1",
+                    arrayOf(cleanSku)
+                ).use { c ->
+                    if (c.moveToFirst()) error("هذا الباركود مسجل مسبقاً لصنف آخر")
+                }
+            }
+            val id=db.insertOrThrow("products",null,values { put("name",name.trim());put("sku",cleanSku);put("unit",unit.trim().ifBlank { "حبة" });put("cost",cost);put("price",price);put("qty",openingQty);put("min_qty",minQty) })
             if(openingQty>0) {
                 val stamp=now()
                 db.insertOrThrow("stock_movements",null,values { put("product_id",id);put("qty_change",openingQty);put("unit_cost",cost);put("source","OPENING");put("source_id",id);put("created_at",stamp) })
