@@ -2,6 +2,7 @@ package com.baqalati.accounting
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -85,19 +86,34 @@ private val dashboardSections = listOf(
 @Composable
 fun BaqalatiApp() {
     var currentSection by remember { mutableStateOf<DashboardSection?>(null) }
+    var currentItem by remember { mutableStateOf<String?>(null) }
+
+    fun goBack() {
+        if (currentItem != null) {
+            currentItem = null
+        } else {
+            currentSection = null
+        }
+    }
+
+    BackHandler(enabled = currentSection != null) {
+        goBack()
+    }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
                     Text(
-                        text = currentSection?.title ?: "بقالتي",
+                        text = currentItem
+                            ?: currentSection?.title
+                            ?: "بقالتي",
                         fontWeight = FontWeight.Bold
                     )
                 },
                 navigationIcon = {
                     if (currentSection != null) {
-                        TextButton(onClick = { currentSection = null }) {
+                        TextButton(onClick = { goBack() }) {
                             Text("رجوع")
                         }
                     }
@@ -105,16 +121,29 @@ fun BaqalatiApp() {
             )
         }
     ) { padding ->
-        if (currentSection == null) {
-            DashboardContent(
-                padding = padding,
-                onSectionClick = { currentSection = it }
-            )
-        } else {
-            SectionContent(
-                padding = padding,
-                section = currentSection!!
-            )
+        when {
+            currentItem != null && currentSection != null -> {
+                FeatureScreen(
+                    padding = padding,
+                    section = currentSection!!,
+                    item = currentItem!!
+                )
+            }
+
+            currentSection != null -> {
+                SectionContent(
+                    padding = padding,
+                    section = currentSection!!,
+                    onItemClick = { currentItem = it }
+                )
+            }
+
+            else -> {
+                DashboardContent(
+                    padding = padding,
+                    onSectionClick = { currentSection = it }
+                )
+            }
         }
     }
 }
@@ -145,43 +174,31 @@ fun DashboardContent(
         )
 
         dashboardSections.forEach { section ->
-            DashboardCard(
-                section = section,
-                onClick = { onSectionClick(section) }
-            )
-        }
-    }
-}
-
-@Composable
-fun DashboardCard(
-    section: DashboardSection,
-    onClick: () -> Unit
-) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant
-        )
-    ) {
-        Column(modifier = Modifier.padding(18.dp)) {
-            Text(
-                text = section.title,
-                fontWeight = FontWeight.Bold,
-                style = MaterialTheme.typography.titleMedium
-            )
-            Text(
-                text = section.description,
-                style = MaterialTheme.typography.bodyMedium
-            )
-            Text(
-                text = "اضغط لفتح القسم",
-                color = MaterialTheme.colorScheme.primary,
-                style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier.padding(top = 8.dp)
-            )
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onSectionClick(section) },
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant
+                )
+            ) {
+                Column(modifier = Modifier.padding(18.dp)) {
+                    Text(
+                        text = section.title,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = section.description,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        text = "اضغط لفتح القسم",
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
+            }
         }
     }
 }
@@ -189,7 +206,8 @@ fun DashboardCard(
 @Composable
 fun SectionContent(
     padding: PaddingValues,
-    section: DashboardSection
+    section: DashboardSection,
+    onItemClick: (String) -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -207,26 +225,81 @@ fun SectionContent(
 
         section.details.forEach { item ->
             Card(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onItemClick(item) },
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surfaceVariant
                 )
             ) {
+                Column(modifier = Modifier.padding(18.dp)) {
+                    Text(
+                        text = item,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "اضغط لفتح النافذة",
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun FeatureScreen(
+    padding: PaddingValues,
+    section: DashboardSection,
+    item: String
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(padding)
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Text(
+            text = section.title,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.secondary
+        )
+
+        Text(
+            text = item,
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold
+        )
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant
+            )
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Text(
-                    text = item,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(18.dp),
-                    style = MaterialTheme.typography.bodyLarge
+                    text = "تم فتح النافذة بنجاح",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = "هذه شاشة مستقلة ضمن قسم ${section.title}."
+                )
+                Text(
+                    text = "سيتم تطوير وظائف هذه الشاشة وربطها بقاعدة البيانات في مراحل التنفيذ التالية.",
+                    style = MaterialTheme.typography.bodyMedium
                 )
             }
         }
-
-        Text(
-            text = "هذه واجهة القسم الأولية. سيتم ربط عناصرها بقاعدة البيانات والعمليات الفعلية في المراحل التالية.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.secondary,
-            modifier = Modifier.padding(top = 12.dp)
-        )
     }
 }
