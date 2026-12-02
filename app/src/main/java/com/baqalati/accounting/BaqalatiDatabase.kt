@@ -177,9 +177,9 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
     }
 
     /** Creates one-line purchase/sale document with stock, party balance, cash and balanced journal rows. */
-    fun createInvoice(type: String, partyId: Long?, productId: Long, qty: Double, unitPrice: Double, paid: Double) {
+    fun createInvoice(type: String, partyId: Long?, productId: Long, qty: Double, unitPrice: Double, paid: Double): String {
         require(type=="SALE" || type=="PURCHASE"); require(qty>0 && unitPrice>=0 && paid>=0)
-        val db=writableDatabase; db.beginTransaction()
+        var invoiceNumber = ""; val db=writableDatabase; db.beginTransaction()
         try {
             val p=db.rawQuery("SELECT cost,price,qty FROM products WHERE id=? AND active=1",arrayOf(productId.toString())).use { c -> if(!c.moveToFirst()) error("الصنف غير موجود"); Triple(c.getDouble(0),c.getDouble(1),c.getDouble(2)) }
             val customerOrSupplier = if(type=="SALE") "CUSTOMER" else "SUPPLIER"
@@ -187,7 +187,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
             if(partyId==null && paid+0.000001<qty*unitPrice) error("اختر حساب العميل أو المورد لتسجيل المبلغ الآجل")
             if(type=="SALE" && p.third<qty) error("الكمية المتاحة غير كافية؛ المتاح ${p.third}")
             val total=qty*unitPrice; if(paid>total+0.000001) error("المبلغ المدفوع أكبر من إجمالي الفاتورة")
-            val costTotal=qty*p.first; val stamp=now(); val number=(if(type=="SALE") "S" else "P")+System.currentTimeMillis().toString()
+            val costTotal=qty*p.first; val stamp=now(); val number=(if(type=="SALE") "S" else "P")+System.currentTimeMillis().toString(); invoiceNumber = number
             val id=db.insertOrThrow("invoices",null,values { put("number",number);put("type",type);if(partyId==null) putNull("party_id") else put("party_id",partyId);put("product_id",productId);put("qty",qty);put("unit_price",unitPrice);put("total",total);put("paid",paid);put("cost_total",costTotal);put("created_at",stamp) })
             val change=if(type=="PURCHASE") qty else -qty
             val newCost=if(type=="PURCHASE" && p.third+qty>0) ((p.third*p.first)+(qty*unitPrice))/(p.third+qty) else p.first
@@ -215,6 +215,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
             assertBalanced(db, if(type=="SALE") "INVOICE_SALE" else "INVOICE_PURCHASE", id)
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
+        return invoiceNumber
     }
     private fun journal(db: SQLiteDatabase, source: String, id: Long, account: String, debit: Double, credit: Double, stamp: String) {
         if(debit==0.0 && credit==0.0) return

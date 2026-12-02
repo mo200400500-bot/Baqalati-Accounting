@@ -545,6 +545,7 @@ private fun SettingsScreen(
 
 @Composable
 private fun DataScreen(db: BaqalatiDatabase, screen: String, revision: Int, modifier: Modifier = Modifier, onSaved: (String) -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     var name by remember(screen) { mutableStateOf("") }
     var sku by remember(screen) { mutableStateOf("") }
     var unit by remember(screen) { mutableStateOf("حبة") }
@@ -742,7 +743,31 @@ private fun DataScreen(db: BaqalatiDatabase, screen: String, revision: Int, modi
                 Field("الكمية",invoiceQty,{invoiceQty=it}); Field("سعر الوحدة",invoicePrice,{invoicePrice=it}); Field("المدفوع الآن",paid,{paid=it})
                 val total = (invoiceQty.toDoubleOrNull() ?: 0.0)*(invoicePrice.toDoubleOrNull() ?: 0.0)
                 Text("الإجمالي: ${money(total)}   |   المتبقي: ${money((total-(paid.toDoubleOrNull()?:0.0)).coerceAtLeast(0.0))}",fontWeight=FontWeight.Bold)
-                Button(onClick = { runCatching { val p=selectedProduct ?: error("اختر صنفاً أولاً"); db.createInvoice(if(isSale) "SALE" else "PURCHASE",selectedParty?.id,p.id,invoiceQty.toDouble(),invoicePrice.toDouble(),paid.toDouble()) }.onSuccess { onSaved(if(isSale) "تم ترحيل فاتورة البيع وتحديث المخزون والصندوق والقيود" else "تم ترحيل فاتورة الشراء وتحديث المخزون والمورد والقيود") }.onFailure { error=it.message ?: "تعذر إنشاء الفاتورة" } }, modifier = Modifier.fillMaxWidth()) { Text("حفظ وترحيل الفاتورة") }
+                Button(onClick = {
+                    runCatching {
+                        val p = selectedProduct ?: error("اختر صنفاً أولاً")
+                        val number = db.createInvoice(
+                            if (isSale) "SALE" else "PURCHASE",
+                            selectedParty?.id, p.id,
+                            invoiceQty.toDouble(), invoicePrice.toDouble(), paid.toDouble()
+                        )
+                        Pair(number, p)
+                    }.onSuccess { (number, p) ->
+                        val prefs = context.getSharedPreferences("baqalati_settings", android.content.Context.MODE_PRIVATE)
+                        printInvoiceReceipt(
+                            context = context,
+                            number = number,
+                            type = if (isSale) "SALE" else "PURCHASE",
+                            party = selectedParty?.name ?: "نقدي",
+                            product = p.name,
+                            qty = invoiceQty.toDouble(),
+                            unitPrice = invoicePrice.toDouble(),
+                            paid = paid.toDouble(),
+                            prefs = prefs
+                        )
+                        onSaved(if (isSale) "تم ترحيل الفاتورة وفتح الطباعة" else "تم ترحيل فاتورة الشراء وفتح الطباعة")
+                    }.onFailure { error = it.message ?: "تعذر إنشاء الفاتورة" }
+                }, modifier = Modifier.fillMaxWidth()) { Text("حفظ وترحيل وطباعة الفاتورة") }
             }
             "sales", "purchases" -> {
                 val list = remember(revision,screen) { db.invoices(if(screen=="sales") "SALE" else "PURCHASE") }
