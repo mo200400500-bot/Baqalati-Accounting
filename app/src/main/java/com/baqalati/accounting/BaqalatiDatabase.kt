@@ -80,6 +80,26 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         return readableDatabase.rawQuery(sql, if(type==null) null else arrayOf(type)).use { c -> buildList { while(c.moveToNext()) add(Invoice(c.getLong(0),c.getString(1),c.getString(2),c.getString(3),c.getString(4),c.getDouble(5),c.getDouble(6),c.getDouble(7),c.getDouble(8),c.getString(9))) } }
     }
     fun cashEntries(): List<CashEntry> = readableDatabase.rawQuery("SELECT id,type,amount,note,created_at FROM cash_entries ORDER BY id DESC LIMIT 100", null).use { c -> buildList { while(c.moveToNext()) add(CashEntry(c.getLong(0),c.getString(1),c.getDouble(2),c.getString(3),c.getString(4))) } }
+    fun journalEntries(): List<JournalEntry> = readableDatabase.rawQuery(
+        "SELECT id,source,source_id,account,debit,credit,created_at FROM journal_entries ORDER BY id DESC LIMIT 150", null
+    ).use { c ->
+        buildList {
+            while (c.moveToNext()) add(JournalEntry(
+                c.getLong(0), c.getString(1), c.getLong(2), c.getString(3),
+                c.getDouble(4), c.getDouble(5), c.getString(6)
+            ))
+        }
+    }
+    fun stockMovements(): List<StockMovement> = readableDatabase.rawQuery(
+        "SELECT m.id,p.name,m.qty_change,m.unit_cost,m.source,m.created_at FROM stock_movements m JOIN products p ON p.id=m.product_id ORDER BY m.id DESC LIMIT 150", null
+    ).use { c ->
+        buildList {
+            while (c.moveToNext()) add(StockMovement(
+                c.getLong(0), c.getString(1), c.getDouble(2), c.getDouble(3),
+                c.getString(4), c.getString(5)
+            ))
+        }
+    }
     fun partyStatement(partyId: Long): List<PartyStatementEntry> {
         val db = readableDatabase
         val partyType = db.rawQuery(
@@ -145,6 +165,38 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
     fun dashboard(): Dashboard {
         val db = readableDatabase
         return Dashboard(db.scalar("SELECT COALESCE(SUM(qty*cost),0) FROM products WHERE active=1"), db.scalar("SELECT COALESCE(SUM(CASE WHEN type='IN' THEN amount ELSE -amount END),0) FROM cash_entries"), db.scalar("SELECT COALESCE(SUM(total),0) FROM invoices WHERE type='SALE' AND date(created_at)=date('now','localtime')"), db.scalar("SELECT COALESCE(SUM(balance),0) FROM parties WHERE type='CUSTOMER'"), db.scalar("SELECT COALESCE(SUM(balance),0) FROM parties WHERE type='SUPPLIER'"), db.scalar("SELECT COUNT(*) FROM products WHERE active=1 AND qty<=min_qty").toInt())
+    }
+    fun report(fromDate: String, toDate: String): ReportSummary {
+        val db = readableDatabase
+        val from = fromDate.ifBlank { "0001-01-01" }
+        val to = toDate.ifBlank { "9999-12-31" }
+        fun total(sql: String): Double = db.rawQuery(sql, arrayOf(from, to)).use {
+            if (it.moveToFirst()) it.getDouble(0) else 0.0
+        }
+        fun count(sql: String): Int = db.rawQuery(sql, arrayOf(from, to)).use {
+            if (it.moveToFirst()) it.getInt(0) else 0
+        }
+        val sales = total("SELECT COALESCE(SUM(total),0) FROM invoices WHERE type='SALE' AND date(created_at) BETWEEN date(?) AND date(?)")
+        val purchases = total("SELECT COALESCE(SUM(total),0) FROM invoices WHERE type='PURCHASE' AND date(created_at) BETWEEN date(?) AND date(?)")
+        val costOfSales = total("SELECT COALESCE(SUM(cost_total),0) FROM invoices WHERE type='SALE' AND date(created_at) BETWEEN date(?) AND date(?)")
+        val expenses = total("SELECT COALESCE(SUM(amount),0) FROM cash_entries WHERE type='OUT' AND source='MANUAL' AND date(created_at) BETWEEN date(?) AND date(?)")
+        val otherIncome = total("SELECT COALESCE(SUM(amount),0) FROM cash_entries WHERE type='IN' AND source='MANUAL' AND date(created_at) BETWEEN date(?) AND date(?)")
+        val cashIn = total("SELECT COALESCE(SUM(amount),0) FROM cash_entries WHERE type='IN' AND date(created_at) BETWEEN date(?) AND date(?)")
+        val cashOut = total("SELECT COALESCE(SUM(amount),0) FROM cash_entries WHERE type='OUT' AND date(created_at) BETWEEN date(?) AND date(?)")
+        val debits = total("SELECT COALESCE(SUM(debit),0) FROM journal_entries WHERE date(created_at) BETWEEN date(?) AND date(?)")
+        val credits = total("SELECT COALESCE(SUM(credit),0) FROM journal_entries WHERE date(created_at) BETWEEN date(?) AND date(?)")
+        val invoiceCount = count("SELECT COUNT(*) FROM invoices WHERE date(created_at) BETWEEN date(?) AND date(?)")
+        val cashCount = count("SELECT COUNT(*) FROM cash_entries WHERE date(created_at) BETWEEN date(?) AND date(?)")
+        val customerDebt = db.scalar("SELECT COALESCE(SUM(balance),0) FROM parties WHERE type='CUSTOMER'")
+        val supplierDebt = db.scalar("SELECT COALESCE(SUM(balance),0) FROM parties WHERE type='SUPPLIER'")
+        val stockValue = db.scalar("SELECT COALESCE(SUM(qty*cost),0) FROM products WHERE active=1")
+        val cashBalance = db.scalar("SELECT COALESCE(SUM(CASE WHEN type='IN' THEN amount ELSE -amount END),0) FROM cash_entries")
+        return ReportSummary(
+            sales, purchases, costOfSales, expenses, otherIncome,
+            sales - costOfSales - expenses + otherIncome,
+            cashIn, cashOut, cashBalance, stockValue, customerDebt,
+            supplierDebt, debits, credits, invoiceCount, cashCount
+        )
     }
 
     fun addProduct(name: String, sku: String, unit: String, cost: Double, price: Double, openingQty: Double, minQty: Double) {
@@ -310,5 +362,15 @@ data class Product(val id:Long,val name:String,val sku:String,val unit:String,va
 data class Party(val id:Long,val name:String,val phone:String,val balance:Double)
 data class Invoice(val id:Long,val number:String,val type:String,val party:String,val product:String,val qty:Double,val unitPrice:Double,val total:Double,val paid:Double,val date:String)
 data class CashEntry(val id:Long,val type:String,val amount:Double,val note:String,val date:String)
+data class JournalEntry(val id:Long,val source:String,val sourceId:Long,val account:String,val debit:Double,val credit:Double,val date:String)
+data class StockMovement(val id:Long,val product:String,val qtyChange:Double,val unitCost:Double,val source:String,val date:String)
 data class PartyStatementEntry(val date:String,val description:String,val kind:String,val increase:Double,val decrease:Double,val balance:Double)
 data class Dashboard(val stockValue:Double,val cash:Double,val todaySales:Double,val customerDebt:Double,val supplierDebt:Double,val lowStock:Int)
+data class ReportSummary(
+    val sales: Double, val purchases: Double, val costOfSales: Double,
+    val expenses: Double, val otherIncome: Double, val netProfit: Double,
+    val cashIn: Double, val cashOut: Double, val cashBalance: Double,
+    val stockValue: Double, val customerDebt: Double, val supplierDebt: Double,
+    val journalDebits: Double, val journalCredits: Double,
+    val invoiceCount: Int, val cashCount: Int
+)

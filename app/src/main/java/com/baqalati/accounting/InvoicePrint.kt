@@ -28,13 +28,27 @@ fun printInvoiceReceipt(
     prefs: SharedPreferences
 ) {
     val total = qty * unitPrice
-    val currency = prefs.getString("currency_name", "ريال") ?: "ريال"
-    val title = if (type == "SALE") "فاتورة بيع" else "فاتورة شراء"
+    val currency = prefs.getString("currency_name", "ريال يمني") ?: "ريال يمني"
+    val title = if (type == "SALE") {
+        prefs.getString("invoice_title_sale", "فاتورة مبيعات") ?: "فاتورة مبيعات"
+    } else {
+        prefs.getString("invoice_title_purchase", "فاتورة مشتريات") ?: "فاتورة مشتريات"
+    }
+    val showAddress = prefs.getBoolean("print_address", true)
+    val showPhone = prefs.getBoolean("print_phone", true)
+    val receiptWidth = prefs.getString("paper_size", "A4") == "RECEIPT"
+    val storeAddress = if (showAddress) prefs.getString("store_address", "").orEmpty() else ""
+    val storePhone = if (showPhone) listOf(
+        prefs.getString("store_phone", "").orEmpty(),
+        prefs.getString("store_phone2", "").orEmpty()
+    ).filter { it.isNotBlank() }.joinToString(" | ") else ""
     val html = """
         <!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
         <style>
-        body{font-family:sans-serif;direction:rtl;margin:24px;color:#111}
+        body{font-family:sans-serif;direction:rtl;margin:24px;color:#111;${if (receiptWidth) "width:72mm;margin:4mm auto;font-size:12px" else "max-width:190mm;margin:12mm auto"}}
         h2{text-align:center;margin-bottom:4px}
+        .brand{text-align:center;margin-bottom:6px}
+        .brand svg{width:54px;height:54px}
         .center{text-align:center}
         .muted{color:#555;font-size:12px}
         hr{border:0;border-top:1px dashed #777;margin:14px 0}
@@ -44,11 +58,18 @@ fun printInvoiceReceipt(
         .total{font-size:18px;font-weight:bold}
         .footer{text-align:center;margin-top:28px}
         </style></head><body>
+        <div class="brand">
+        <svg viewBox="0 0 100 100" role="img" aria-label="شعار بقالتي">
+          <rect x="5" y="5" width="90" height="90" rx="22" fill="#16734a"/>
+          <path d="M28 39h44l-4 43H32z" fill="#fff"/>
+          <path d="M38 40c0-11 5-18 12-18s12 7 12 18" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round"/>
+          <path d="M50 49v23M39 60h22" stroke="#16734a" stroke-width="5" stroke-linecap="round"/>
+          <circle cx="72" cy="25" r="8" fill="#f4c542"/>
+        </svg></div>
         <h2>${invoiceHtmlEscape(prefs.getString("store_name", "بقالتي") ?: "بقالتي")}</h2>
-        <div class="center muted">${invoiceHtmlEscape(prefs.getString("store_address", "") ?: "")}</div>
-        <div class="center muted">${invoiceHtmlEscape(prefs.getString("store_phone", "") ?: "")}
-        ${invoiceHtmlEscape(prefs.getString("store_phone2", "") ?: "")}</div>
-        <hr><h3 class="center">$title</h3>
+        <div class="center muted">${invoiceHtmlEscape(storeAddress)}</div>
+        <div class="center muted">${invoiceHtmlEscape(storePhone)}</div>
+        <hr><h3 class="center">${invoiceHtmlEscape(title)}</h3>
         <div>رقم الفاتورة: ${invoiceHtmlEscape(number)}</div>
         <div>التاريخ: ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(java.util.Date())}</div>
         <div>الحساب: ${invoiceHtmlEscape(party)}</div>
@@ -69,10 +90,15 @@ fun printInvoiceReceipt(
         override fun onPageFinished(view: WebView, url: String?) {
             val manager = context.getSystemService(Context.PRINT_SERVICE) as PrintManager
             val adapter = view.createPrintDocumentAdapter("Invoice-$number")
+            val mediaSize = if (receiptWidth) {
+                PrintAttributes.MediaSize("BAQALATI_RECEIPT_80MM", "Receipt 80 mm", 3150, 11000)
+            } else {
+                PrintAttributes.MediaSize.ISO_A4
+            }
             manager.print(
                 "Invoice-$number",
                 adapter,
-                PrintAttributes.Builder().setMediaSize(PrintAttributes.MediaSize.ISO_A4).build()
+                PrintAttributes.Builder().setMediaSize(mediaSize).build()
             )
         }
     }

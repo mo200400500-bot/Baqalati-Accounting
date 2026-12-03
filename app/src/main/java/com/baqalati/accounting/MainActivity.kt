@@ -1,6 +1,7 @@
 package com.baqalati.accounting
 
 import android.os.Bundle
+import android.widget.Toast
 import android.content.SharedPreferences
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -16,6 +17,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -32,9 +35,14 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.Image
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -69,12 +77,14 @@ private val menuItems = listOf(
     MenuItem("تحصيل وسداد الديون", "تحصيل أرصدة العملاء وسداد الموردين", "settlements"),
     MenuItem("التقارير", "ملخص المخزون والمبيعات والذمم", "reports"),
     MenuItem("بيانات البقالة", "اسم النشاط وبيانات التواصل", "store"),
-    MenuItem("الإعدادات", "العملة وتفضيلات الفواتير", "settings")
+    MenuItem("الإعدادات", "العملة وتنسيق الفواتير", "settings"),
+    MenuItem("النسخ الاحتياطي", "حفظ نسخة أو استعادة بيانات البقالة", "backup")
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BaqalatiApp(db: BaqalatiDatabase, prefs: SharedPreferences) {
+    val context = LocalContext.current
     var screen by remember { mutableStateOf("home") }
     var revision by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf("") }
@@ -97,14 +107,23 @@ fun BaqalatiApp(db: BaqalatiDatabase, prefs: SharedPreferences) {
             topBar = {
                 TopAppBar(
                     title = {
-                        Column {
-                            Text(title, fontWeight = FontWeight.Bold)
-                            if (screen == "home") {
-                                Text(
-                                    "إدارة البقالة والمبيعات",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            Image(
+                                painter = painterResource(id = R.drawable.ic_baqalati_logo),
+                                contentDescription = "شعار بقالتي",
+                                modifier = Modifier.size(34.dp),
+                                contentScale = ContentScale.Fit
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column {
+                                Text(title, fontWeight = FontWeight.Bold)
+                                if (screen == "home") {
+                                    Text(
+                                        "إدارة البقالة والمبيعات",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     },
@@ -150,6 +169,7 @@ fun BaqalatiApp(db: BaqalatiDatabase, prefs: SharedPreferences) {
                     prefs = prefs,
                     modifier = Modifier.padding(padding),
                     onSaved = { text ->
+                        Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
                         revision++
                         message = text
                         screen = "home"
@@ -160,6 +180,18 @@ fun BaqalatiApp(db: BaqalatiDatabase, prefs: SharedPreferences) {
                     prefs = prefs,
                     modifier = Modifier.padding(padding),
                     onSaved = { text ->
+                        Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+                        revision++
+                        message = text
+                        screen = "home"
+                    }
+                )
+            } else if (screen == "backup") {
+                BackupScreen(
+                    db = db,
+                    modifier = Modifier.padding(padding),
+                    onSaved = { text ->
+                        Toast.makeText(context, text, Toast.LENGTH_LONG).show()
                         revision++
                         message = text
                         screen = "home"
@@ -172,6 +204,7 @@ fun BaqalatiApp(db: BaqalatiDatabase, prefs: SharedPreferences) {
                     revision = revision,
                     modifier = Modifier.padding(padding),
                     onSaved = { text ->
+                        Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
                         revision++
                         message = text
                         screen = if (screen == "products") "products" else "home"
@@ -207,6 +240,12 @@ private fun HomeScreen(
             )
         ) {
             Column(Modifier.padding(20.dp)) {
+                Image(
+                    painter = painterResource(id = R.drawable.ic_baqalati_logo),
+                    contentDescription = "شعار بقالتي",
+                    modifier = Modifier.size(68.dp),
+                    contentScale = ContentScale.Fit
+                )
                 Text(
                     "مرحباً بك في $storeName",
                     style = MaterialTheme.typography.headlineSmall,
@@ -324,7 +363,7 @@ private fun HomeScreen(
         }
 
         Text(
-            "ملاحظة: النسخة الحالية تعمل محلياً. النسخ الاحتياطي والمزامنة السحابية ستضاف في مراحل لاحقة.",
+            "البيانات محفوظة على الجهاز. أنشئ نسخة احتياطية دورياً من قائمة النسخ الاحتياطي.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(vertical = 8.dp)
@@ -482,6 +521,11 @@ private fun SettingsScreen(
             prefs.getString("receipt_footer", "شكراً لتعاملكم معنا").orEmpty()
         )
     }
+    var saleInvoiceTitle by remember { mutableStateOf(prefs.getString("invoice_title_sale", "فاتورة مبيعات").orEmpty()) }
+    var purchaseInvoiceTitle by remember { mutableStateOf(prefs.getString("invoice_title_purchase", "فاتورة مشتريات").orEmpty()) }
+    var paperSize by remember { mutableStateOf(prefs.getString("paper_size", "A4").orEmpty()) }
+    var showAddress by remember { mutableStateOf(prefs.getBoolean("print_address", true)) }
+    var showPhone by remember { mutableStateOf(prefs.getBoolean("print_phone", true)) }
     var error by remember { mutableStateOf("") }
 
     Column(
@@ -504,20 +548,23 @@ private fun SettingsScreen(
         )
 
         Field("اسم العملة", currency, { currency = it })
+        Field("عنوان فاتورة البيع", saleInvoiceTitle, { saleInvoiceTitle = it })
+        Field("عنوان فاتورة الشراء", purchaseInvoiceTitle, { purchaseInvoiceTitle = it })
         Field("عبارة أسفل الفاتورة", receiptFooter, { receiptFooter = it })
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.secondaryContainer
-            )
-        ) {
-            Text(
-                "ستكون هذه التفضيلات متاحة لربطها بتنسيق الفواتير والتقارير في المراحل التالية.",
-                modifier = Modifier.padding(14.dp),
-                color = MaterialTheme.colorScheme.onSecondaryContainer
-            )
+        Text("حجم الورق", fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { paperSize = "A4" }) { Text(if (paperSize == "A4") "✓ A4" else "A4") }
+            Button(onClick = { paperSize = "RECEIPT" }) { Text(if (paperSize == "RECEIPT") "✓ إيصال" else "إيصال") }
         }
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text("إظهار عنوان البقالة في الفاتورة", modifier = Modifier.weight(1f))
+            Switch(checked = showAddress, onCheckedChange = { showAddress = it })
+        }
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text("إظهار الهاتف في الفاتورة", modifier = Modifier.weight(1f))
+            Switch(checked = showPhone, onCheckedChange = { showPhone = it })
+        }
+        Text("يُستخدم الشعار وبيانات البقالة والعملة والتفضيلات أعلاه مباشرة عند طباعة الفواتير.")
 
         if (error.isNotBlank()) {
             Text(error, color = MaterialTheme.colorScheme.error)
@@ -531,6 +578,11 @@ private fun SettingsScreen(
                     prefs.edit()
                         .putString("currency_name", currency.trim())
                         .putString("receipt_footer", receiptFooter.trim())
+                        .putString("invoice_title_sale", saleInvoiceTitle.trim())
+                        .putString("invoice_title_purchase", purchaseInvoiceTitle.trim())
+                        .putString("paper_size", paperSize)
+                        .putBoolean("print_address", showAddress)
+                        .putBoolean("print_phone", showPhone)
                         .apply()
                     error = ""
                     onSaved("تم حفظ الإعدادات")
@@ -557,6 +609,7 @@ private fun DataScreen(db: BaqalatiDatabase, screen: String, revision: Int, modi
     var selectedProduct by remember(screen) { mutableStateOf<Product?>(null) }
     var selectedParty by remember(screen) { mutableStateOf<Party?>(null) }
     var statementParty by remember(screen) { mutableStateOf<Party?>(null) }
+    BackHandler(enabled = statementParty != null) { statementParty = null }
     var invoiceQty by remember(screen) { mutableStateOf("1") }
     var invoicePrice by remember(screen) { mutableStateOf("") }
     var paid by remember(screen) { mutableStateOf("0") }
@@ -568,6 +621,7 @@ private fun DataScreen(db: BaqalatiDatabase, screen: String, revision: Int, modi
     var error by remember(screen) { mutableStateOf("") }
     var successMessage by remember(screen) { mutableStateOf("") }
     var productSearch by remember(screen) { mutableStateOf("") }
+    var productPickerExpanded by remember(screen) { mutableStateOf(false) }
     val products = remember(revision) { db.products() }
 
     val barcodeScanner = rememberLauncherForActivityResult(
@@ -588,17 +642,17 @@ private fun DataScreen(db: BaqalatiDatabase, screen: String, revision: Int, modi
                     selectedProduct = found
                     invoicePrice = if (screen == "sale") found.price.toString()
                                    else found.cost.toString()
-                    productSearch = scanned
+                    productSearch = ""
+                    productPickerExpanded = false
                     error = ""
                 }
             }
         }
     }
 
-    val visibleProducts = products.filter {
-        productSearch.isBlank() ||
-        it.name.contains(productSearch.trim(), ignoreCase = true) ||
-        it.sku.contains(productSearch.trim(), ignoreCase = true)
+    val visibleProducts = if (productSearch.isBlank()) products else products.filter {
+        it.name.startsWith(productSearch.trim(), ignoreCase = true) ||
+        it.sku.startsWith(productSearch.trim(), ignoreCase = true)
     }
     val customers = remember(revision) { db.parties("CUSTOMER") }
     val suppliers = remember(revision) { db.parties("SUPPLIER") }
@@ -606,6 +660,14 @@ private fun DataScreen(db: BaqalatiDatabase, screen: String, revision: Int, modi
     val isSale = screen == "sale"
     val partyList = if (isPurchase) suppliers else customers
 
+    if (statementParty != null && (screen == "customers" || screen == "suppliers")) {
+        PartyStatementScreen(
+            db = db,
+            party = statementParty!!,
+            onBack = { statementParty = null },
+            modifier = modifier
+        )
+    } else {
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
         if (successMessage.isNotBlank()) Text(successMessage, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
@@ -617,7 +679,7 @@ private fun DataScreen(db: BaqalatiDatabase, screen: String, revision: Int, modi
                 Button(onClick = {
                     barcodeScanner.launch(
                         ScanOptions().setPrompt("وجّه الكاميرا نحو باركود الصنف")
-                            .setBeepEnabled(false).setOrientationLocked(false)
+                            .setBeepEnabled(false).setOrientationLocked(true)
                     )
                 }, modifier = Modifier.fillMaxWidth()) { Text("مسح باركود بالكاميرا") }
                 Field("الوحدة", unit, { unit = it })
@@ -669,7 +731,7 @@ private fun DataScreen(db: BaqalatiDatabase, screen: String, revision: Int, modi
                 list.forEach { party ->
                     Card(
                         Modifier.fillMaxWidth().clickable {
-                            statementParty = if(statementParty?.id == party.id) null else party
+                            statementParty = party
                         },
                         colors = CardDefaults.cardColors(
                             containerColor = if(statementParty?.id == party.id)
@@ -685,29 +747,29 @@ private fun DataScreen(db: BaqalatiDatabase, screen: String, revision: Int, modi
                     }
                 }
 
-                statementParty?.let { party ->
-                    PartyStatementScreen(
-                        db = db,
-                        party = party,
-                        onBack = { statementParty = null }
-                    )
-                }
             }
             "sale", "purchase" -> {
                 Text(if(isSale) "فاتورة بيع جديدة" else "فاتورة شراء جديدة", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
-                Text("1. ابحث عن الصنف بالاسم أو الباركود", fontWeight = FontWeight.Bold)
-                Field("بحث عن صنف أو أدخل الباركود", productSearch, { productSearch = it })
+                Text("1. اختر الصنف", fontWeight = FontWeight.Bold)
+                Button(onClick = { productPickerExpanded = !productPickerExpanded }, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (productPickerExpanded) "إغلاق قائمة الأصناف" else "اختيار صنف من القائمة")
+                }
+                Field("ابحث باسم الصنف أو بداية الباركود", productSearch, {
+                    productSearch = it
+                    productPickerExpanded = it.isNotBlank()
+                })
                 Button(onClick = {
                     barcodeScanner.launch(
                         ScanOptions().setPrompt("امسح باركود الصنف لاختياره")
-                            .setBeepEnabled(false).setOrientationLocked(false)
+                            .setBeepEnabled(false).setOrientationLocked(true)
                     )
                 }, modifier = Modifier.fillMaxWidth()) { Text("مسح الباركود واختيار الصنف") }
 
+                if (productPickerExpanded || productSearch.isNotBlank()) {
                 if (visibleProducts.isEmpty()) {
                     Text(
                         if (products.isEmpty()) "لا توجد أصناف محفوظة. أضف صنفاً أولاً من شاشة الأصناف والمخزون."
-                        else "لا يوجد صنف مطابق للبحث.",
+                        else "لا يوجد صنف يبدأ بهذا النص.",
                         color = MaterialTheme.colorScheme.error
                     )
                 }
@@ -717,6 +779,8 @@ private fun DataScreen(db: BaqalatiDatabase, screen: String, revision: Int, modi
                         Modifier.fillMaxWidth().clickable {
                             selectedProduct = p
                             invoicePrice = if (isSale) p.price.toString() else p.cost.toString()
+                            productSearch = ""
+                            productPickerExpanded = false
                             error = ""
                         },
                         colors = CardDefaults.cardColors(
@@ -731,6 +795,7 @@ private fun DataScreen(db: BaqalatiDatabase, screen: String, revision: Int, modi
                             Text("المتاح: ${qtyText(p.qty)} ${p.unit} | ${if(isSale) "سعر البيع" else "التكلفة"}: ${money(if(isSale) p.price else p.cost)}")
                         }
                     }
+                }
                 }
                 selectedProduct?.let {
                     Text("الصنف المختار: ${it.name}", fontWeight = FontWeight.Bold,
@@ -754,18 +819,22 @@ private fun DataScreen(db: BaqalatiDatabase, screen: String, revision: Int, modi
                         Pair(number, p)
                     }.onSuccess { (number, p) ->
                         val prefs = context.getSharedPreferences("baqalati_settings", android.content.Context.MODE_PRIVATE)
-                        printInvoiceReceipt(
-                            context = context,
-                            number = number,
-                            type = if (isSale) "SALE" else "PURCHASE",
-                            party = selectedParty?.name ?: "نقدي",
-                            product = p.name,
-                            qty = invoiceQty.toDouble(),
-                            unitPrice = invoicePrice.toDouble(),
-                            paid = paid.toDouble(),
-                            prefs = prefs
-                        )
-                        onSaved(if (isSale) "تم ترحيل الفاتورة وفتح الطباعة" else "تم ترحيل فاتورة الشراء وفتح الطباعة")
+                        onSaved(if (isSale) "تم ترحيل فاتورة البيع بنجاح" else "تم ترحيل فاتورة الشراء بنجاح")
+                        runCatching {
+                            printInvoiceReceipt(
+                                context = context,
+                                number = number,
+                                type = if (isSale) "SALE" else "PURCHASE",
+                                party = selectedParty?.name ?: "نقدي",
+                                product = p.name,
+                                qty = invoiceQty.toDouble(),
+                                unitPrice = invoicePrice.toDouble(),
+                                paid = paid.toDouble(),
+                                prefs = prefs
+                            )
+                        }.onFailure {
+                            Toast.makeText(context, "تم ترحيل الفاتورة لكن تعذرت الطباعة: ${it.message}", Toast.LENGTH_LONG).show()
+                        }
                     }.onFailure { error = it.message ?: "تعذر إنشاء الفاتورة" }
                 }, modifier = Modifier.fillMaxWidth()) { Text("حفظ وترحيل وطباعة الفاتورة") }
             }
@@ -836,13 +905,10 @@ private fun DataScreen(db: BaqalatiDatabase, screen: String, revision: Int, modi
                 Button(onClick={runCatching { val p=selectedParty ?: error("اختر الحساب أولاً"); db.settleParty(p.id,settlementAmount.toDouble()) }.onSuccess { onSaved("تم تسجيل التحصيل / السداد وتحديث الصندوق والرصيد") }.onFailure { error=it.message ?: "تعذر تسجيل العملية" }}, modifier = Modifier.fillMaxWidth()) { Text("تأكيد العملية") }
             }
             "reports" -> {
-                val d = remember(revision) { db.dashboard() }
-                Text("ملخص النشاط",fontWeight=FontWeight.Bold,style=MaterialTheme.typography.titleLarge)
-                ReportLine("مبيعات اليوم",d.todaySales); ReportLine("رصيد الصندوق",d.cash); ReportLine("قيمة المخزون بالتكلفة",d.stockValue); ReportLine("ذمم العملاء",d.customerDebt); ReportLine("مستحقات الموردين",d.supplierDebt)
-                Text("عدد الأصناف تحت حد التنبيه: ${d.lowStock.toInt()}")
-                Text("الأرباح التفصيلية وتقارير الفترات والضريبة والمرتجعات تحتاج استكمال دورة القيود والتقارير قبل اعتمادها محاسبياً.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.secondary)
+                ReportsScreen(db = db, revision = revision)
             }
         }
+    }
     }
 }
 

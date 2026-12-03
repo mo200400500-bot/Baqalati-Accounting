@@ -19,7 +19,8 @@ import java.util.Locale
 fun PartyStatementScreen(
     db: BaqalatiDatabase,
     party: Party,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     var fromDate by remember(party.id) { mutableStateOf("") }
     var toDate by remember(party.id) { mutableStateOf("") }
@@ -41,7 +42,7 @@ fun PartyStatementScreen(
     val closingBalance = previousBalance + totalIncrease - totalDecrease
 
     Column(
-        modifier = Modifier.fillMaxSize()
+        modifier = modifier.fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
@@ -148,6 +149,8 @@ private fun printPartyStatement(
     val totalIncrease = entries.sumOf { it.increase }
     val totalDecrease = entries.sumOf { it.decrease }
     val closingBalance = openingBalance + totalIncrease - totalDecrease
+    val storeName = context.getSharedPreferences("baqalati_settings", Context.MODE_PRIVATE)
+        .getString("store_name", "بقالتي") ?: "بقالتي"
 
     val html = """
         <html><head><meta charset="UTF-8">
@@ -163,8 +166,15 @@ private fun printPartyStatement(
         tr:nth-child(even){background:#f8fafc}
         .footer{margin-top:30px;text-align:center;color:#64748b;font-size:12px}
         </style></head><body>
-        <h2>بقالتي</h2><div class="subtitle">كشف حساب: ${partyName.htmlEscape()}</div>
-        <p>الفترة: ${fromDate.ifBlank { "البداية" }} إلى ${toDate.ifBlank { "النهاية" }}</p>
+        <div style="text-align:center">
+        <svg viewBox="0 0 100 100" width="54" height="54">
+          <rect x="5" y="5" width="90" height="90" rx="22" fill="#16734a"/>
+          <path d="M28 39h44l-4 43H32z" fill="#fff"/>
+          <path d="M38 40c0-11 5-18 12-18s12 7 12 18" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round"/>
+          <path d="M50 49v23M39 60h22" stroke="#16734a" stroke-width="5" stroke-linecap="round"/>
+        </svg></div>
+        <h2>${storeName.htmlEscape()}</h2><div class="subtitle">كشف حساب: ${partyName.htmlEscape()}</div>
+        <p>الفترة: ${(fromDate.ifBlank { "البداية" }).htmlEscape()} إلى ${(toDate.ifBlank { "النهاية" }).htmlEscape()}</p>
         <div class="summary"><p>الرصيد السابق: ${statementMoney(openingBalance)}</p>
         <p>إجمالي الزيادة: ${statementMoney(totalIncrease)}</p>
         <p>إجمالي النقصان: ${statementMoney(totalDecrease)}</p>
