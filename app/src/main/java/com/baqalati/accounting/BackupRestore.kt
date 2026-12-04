@@ -64,7 +64,7 @@ object BackupRestore {
             }
             check(integrity == "ok") { "النسخة الاحتياطية تالفة: $integrity" }
             val version = checkDb.version
-            check(version in 1..2) { "إصدار قاعدة البيانات غير متوافق: $version" }
+            check(version in 1..3) { "إصدار قاعدة البيانات غير متوافق: $version" }
             val hasProducts = checkDb.rawQuery(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='products'", null
             ).use { it.moveToFirst() }

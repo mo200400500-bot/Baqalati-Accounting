@@ -27,7 +27,27 @@ fun printInvoiceReceipt(
     paid: Double,
     prefs: SharedPreferences
 ) {
-    val total = qty * unitPrice
+    printMultiItemInvoiceReceipt(
+        context = context,
+        number = number,
+        type = type,
+        party = party,
+        lines = listOf(InvoiceDraftLine(0L, product, "", qty, unitPrice)),
+        paid = paid,
+        prefs = prefs
+    )
+}
+
+fun printMultiItemInvoiceReceipt(
+    context: Context,
+    number: String,
+    type: String,
+    party: String,
+    lines: List<InvoiceDraftLine>,
+    paid: Double,
+    prefs: SharedPreferences
+) {
+    val total = lines.sumOf { it.qty * it.unitPrice }
     val currency = prefs.getString("currency_name", "ريال يمني") ?: "ريال يمني"
     val title = if (type == "SALE") {
         prefs.getString("invoice_title_sale", "فاتورة مبيعات") ?: "فاتورة مبيعات"
@@ -42,6 +62,17 @@ fun printInvoiceReceipt(
         prefs.getString("store_phone", "").orEmpty(),
         prefs.getString("store_phone2", "").orEmpty()
     ).filter { it.isNotBlank() }.joinToString(" | ") else ""
+
+    val itemRows = lines.joinToString("") { line ->
+        val lineTotal = line.qty * line.unitPrice
+        "<tr>" +
+            "<td style='text-align:right'>${invoiceHtmlEscape(line.productName)}</td>" +
+            "<td>${String.format(Locale.US, "%,.2f", line.qty)}</td>" +
+            "<td>${invoiceMoney(line.unitPrice, currency)}</td>" +
+            "<td style='text-align:left;font-weight:bold'>${invoiceMoney(lineTotal, currency)}</td>" +
+        "</tr>"
+    }
+
     val html = """
         <!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
         <style>
@@ -53,8 +84,10 @@ fun printInvoiceReceipt(
         .muted{color:#555;font-size:12px}
         hr{border:0;border-top:1px dashed #777;margin:14px 0}
         table{width:100%;border-collapse:collapse;margin-top:16px}
-        td{padding:9px 4px;border-bottom:1px solid #ddd}
-        td:last-child{text-align:left;font-weight:bold}
+        th{background:#f1f5f9;padding:8px 4px;border-bottom:2px solid #999;text-align:center}
+        td{padding:9px 4px;border-bottom:1px solid #ddd;text-align:center}
+        .summary-table td{text-align:right}
+        .summary-table td:last-child{text-align:left;font-weight:bold}
         .total{font-size:18px;font-weight:bold}
         .footer{text-align:center;margin-top:28px}
         </style></head><body>
@@ -74,10 +107,11 @@ fun printInvoiceReceipt(
         <div>التاريخ: ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(java.util.Date())}</div>
         <div>الحساب: ${invoiceHtmlEscape(party)}</div>
         <table>
-        <tr><td>الصنف</td><td>${invoiceHtmlEscape(product)}</td></tr>
-        <tr><td>الكمية</td><td>${String.format(Locale.US, "%,.2f", qty)}</td></tr>
-        <tr><td>سعر الوحدة</td><td>${invoiceMoney(unitPrice, currency)}</td></tr>
-        <tr><td>الإجمالي</td><td class="total">${invoiceMoney(total, currency)}</td></tr>
+        <thead><tr><th style="text-align:right">الصنف</th><th>الكمية</th><th>السعر</th><th style="text-align:left">الإجمالي</th></tr></thead>
+        <tbody>$itemRows</tbody>
+        </table>
+        <table class="summary-table">
+        <tr><td>الإجمالي الكلي</td><td class="total">${invoiceMoney(total, currency)}</td></tr>
         <tr><td>المدفوع</td><td>${invoiceMoney(paid, currency)}</td></tr>
         <tr><td>المتبقي</td><td class="total">${invoiceMoney((total-paid).coerceAtLeast(0.0), currency)}</td></tr>
         </table>

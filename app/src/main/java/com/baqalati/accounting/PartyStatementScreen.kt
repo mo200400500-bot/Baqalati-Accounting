@@ -11,6 +11,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import java.util.Locale
@@ -37,9 +38,9 @@ fun PartyStatementScreen(
         (toDate.isBlank() || date <= toDate)
     }
 
-    val totalIncrease = entries.sumOf { it.increase }
-    val totalDecrease = entries.sumOf { it.decrease }
-    val closingBalance = previousBalance + totalIncrease - totalDecrease
+    val totalDebits = entries.sumOf { it.increase }
+    val totalCredits = entries.sumOf { it.decrease }
+    val closingBalance = previousBalance + totalDebits - totalCredits
 
     Column(
         modifier = modifier.fillMaxSize()
@@ -47,7 +48,7 @@ fun PartyStatementScreen(
             .padding(16.dp)
     ) {
         TextButton(onClick = onBack) { Text("رجوع") }
-        Text("كشف حساب ${party.name}", style = MaterialTheme.typography.headlineSmall)
+        Text("كشف حساب ${party.name}", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(12.dp))
 
         OutlinedTextField(
@@ -66,10 +67,18 @@ fun PartyStatementScreen(
         )
 
         Spacer(Modifier.height(12.dp))
-        SummaryLine("الرصيد السابق", previousBalance)
-        SummaryLine("إجمالي الزيادة", totalIncrease)
-        SummaryLine("إجمالي النقصان", totalDecrease)
-        SummaryLine("الرصيد الختامي", closingBalance)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+        ) {
+            Column(Modifier.padding(12.dp)) {
+                SummaryLine("الرصيد السابق", previousBalance)
+                SummaryLine("إجمالي عليكم (الفواتير)", totalDebits)
+                SummaryLine("إجمالي لكم واصل (سندات القبض/الصرف)", totalCredits)
+                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                SummaryLine("الرصيد المتبقي الحالي", closingBalance, bold = true)
+            }
+        }
 
         Spacer(Modifier.height(12.dp))
         Button(
@@ -85,7 +94,7 @@ fun PartyStatementScreen(
         }
 
         Spacer(Modifier.height(12.dp))
-        Text("تفاصيل الحركات", style = MaterialTheme.typography.titleLarge)
+        Text("تفاصيل الحركات", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         var runningBalance = previousBalance
 
         if (entries.isEmpty()) {
@@ -95,14 +104,40 @@ fun PartyStatementScreen(
         entries.forEach { entry ->
             runningBalance += entry.increase - entry.decrease
             Card(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (entry.kind == "INVOICE")
+                        MaterialTheme.colorScheme.surfaceContainerLow
+                    else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+                )
             ) {
-                Column(Modifier.padding(12.dp)) {
-                    Text(entry.description, style = MaterialTheme.typography.titleMedium)
-                    Text(entry.date)
-                    Text("زيادة: ${statementMoney(entry.increase)}")
-                    Text("نقصان: ${statementMoney(entry.decrease)}")
-                    Text("الرصيد التراكمي: ${statementMoney(runningBalance)}")
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            if (entry.kind == "INVOICE") "تفاصيل الفاتورة" else "تفاصيل سند القبض / السداد",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            "التاريخ: ${entry.date}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        entry.description,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "الرصيد بعد الحركة: ${statementMoney(runningBalance)}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
@@ -110,13 +145,13 @@ fun PartyStatementScreen(
 }
 
 @Composable
-private fun SummaryLine(label: String, value: Double) {
+private fun SummaryLine(label: String, value: Double, bold: Boolean = false) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(label)
-        Text(statementMoney(value))
+        Text(label, fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal)
+        Text(statementMoney(value), fontWeight = FontWeight.Bold)
     }
 }
 
@@ -137,18 +172,20 @@ private fun printPartyStatement(
 
     entries.forEach { entry ->
         balance += entry.increase - entry.decrease
+        val debitText = if (entry.increase > 0) statementMoney(entry.increase) else "-"
+        val creditText = if (entry.decrease > 0) statementMoney(entry.decrease) else "-"
         rows.append(
             "<tr><td>${entry.date.htmlEscape()}</td>" +
-            "<td>${entry.description.htmlEscape()}</td>" +
-            "<td>${statementMoney(entry.increase)}</td>" +
-            "<td>${statementMoney(entry.decrease)}</td>" +
+            "<td style='text-align:right'>${entry.description.htmlEscape()}</td>" +
+            "<td>$debitText</td>" +
+            "<td>$creditText</td>" +
             "<td>${statementMoney(balance)}</td></tr>"
         )
     }
 
-    val totalIncrease = entries.sumOf { it.increase }
-    val totalDecrease = entries.sumOf { it.decrease }
-    val closingBalance = openingBalance + totalIncrease - totalDecrease
+    val totalDebits = entries.sumOf { it.increase }
+    val totalCredits = entries.sumOf { it.decrease }
+    val closingBalance = openingBalance + totalDebits - totalCredits
     val storeName = context.getSharedPreferences("baqalati_settings", Context.MODE_PRIVATE)
         .getString("store_name", "بقالتي") ?: "بقالتي"
 
@@ -176,11 +213,11 @@ private fun printPartyStatement(
         <h2>${storeName.htmlEscape()}</h2><div class="subtitle">كشف حساب: ${partyName.htmlEscape()}</div>
         <p>الفترة: ${(fromDate.ifBlank { "البداية" }).htmlEscape()} إلى ${(toDate.ifBlank { "النهاية" }).htmlEscape()}</p>
         <div class="summary"><p>الرصيد السابق: ${statementMoney(openingBalance)}</p>
-        <p>إجمالي الزيادة: ${statementMoney(totalIncrease)}</p>
-        <p>إجمالي النقصان: ${statementMoney(totalDecrease)}</p>
-        <p><b>الرصيد الختامي: ${statementMoney(closingBalance)}</b></p></div>
-        <table><tr><th>التاريخ</th><th>البيان</th>
-        <th>زيادة</th><th>نقصان</th><th>الرصيد</th></tr>
+        <p>إجمالي عليكم: ${statementMoney(totalDebits)}</p>
+        <p>إجمالي لكم واصل: ${statementMoney(totalCredits)}</p>
+        <p><b>الرصيد المتبقي: ${statementMoney(closingBalance)}</b></p></div>
+        <table><tr><th>التاريخ</th><th>البيان والتفاصيل</th>
+        <th>عليكم</th><th>لكم واصل</th><th>الرصيد</th></tr>
         $rows
         </table><div class="footer">تم استخراج الكشف من نظام بقالتي المحاسبي</div>
         </body></html>
@@ -203,3 +240,4 @@ private fun printPartyStatement(
 private fun String.htmlEscape(): String =
     replace("&", "&amp;").replace("<", "&lt;")
         .replace(">", "&gt;").replace("\"", "&quot;")
+        .replace("'", "&#39;")
