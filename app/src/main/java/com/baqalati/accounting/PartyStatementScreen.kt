@@ -85,8 +85,17 @@ fun PartyStatementScreen(
                     )
                 }
                 Column {
-                    Text(storeName, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                    Text("كشف حساب ${party.name}", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text(
+                        storeName,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        "كشف حساب ${party.name}",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold
+                    )
                     if (party.phone.isNotBlank()) {
                         Text("هاتف: ${party.phone}", style = MaterialTheme.typography.bodySmall)
                     }
@@ -128,8 +137,12 @@ fun PartyStatementScreen(
         Button(
             onClick = {
                 printPartyStatement(
-                    context, party.name, fromDate, toDate,
-                    previousBalance, entries
+                    context = context,
+                    partyName = party.name,
+                    fromDate = fromDate,
+                    toDate = toDate,
+                    openingBalance = previousBalance,
+                    entries = entries
                 )
             },
             modifier = Modifier.fillMaxWidth()
@@ -243,6 +256,11 @@ private fun printPartyStatement(
     val logoHeaderHtml = StoreBranding.buildHtmlLogoHeader(context, prefs)
     val printedAt12h = SimpleDateFormat("yyyy-MM-dd hh:mm a", Locale.US).format(Date())
         .replace("AM", "ص").replace("PM", "م")
+    val fromLabel = (fromDate.ifBlank { "البداية" }).htmlEscape()
+    val toLabel = (toDate.ifBlank { "النهاية" }).htmlEscape()
+    val safeStoreName = storeName.htmlEscape()
+    val safePartyName = partyName.htmlEscape()
+    val safePrintedAt = printedAt12h.htmlEscape()
 
     val html = """
         <!doctype html><html lang="ar" dir="rtl"><head><meta charset="UTF-8">
@@ -269,12 +287,12 @@ private fun printPartyStatement(
         <div class="sheet">
             <div class="hero">
                 $logoHeaderHtml
-                <h2>${storeName.htmlEscape()}</h2>
-                <div class="sub">كشف حساب: ${partyName.htmlEscape()}</div>
+                <h2>$safeStoreName</h2>
+                <div class="sub">كشف حساب: $safePartyName</div>
             </div>
             <div class="meta">
-                <span>الفترة: ${(fromDate.ifBlank { "البداية" }).htmlEscape()} إلى ${(toDate.ifBlank { "النهاية" }).htmlEscape()}</span>
-                <span>تاريخ الطباعة: ${printedAt12h.htmlEscape()}</span>
+                <span>الفترة: $fromLabel إلى $toLabel</span>
+                <span>تاريخ الطباعة: $safePrintedAt</span>
             </div>
             <div class="summary">
                 <div class="box"><div class="lbl">الرصيد السابق</div><div class="val">${statementMoney(openingBalance)}</div></div>
@@ -286,7 +304,7 @@ private fun printPartyStatement(
                 <thead><tr><th>التاريخ</th><th style="text-align:right">البيان والتفاصيل</th><th>عليكم</th><th>لكم واصل</th><th>الرصيد</th></tr></thead>
                 <tbody>$rows</tbody>
             </table>
-            <div class="footer">تم استخراج الكشف من ${storeName.htmlEscape()}</div>
+            <div class="footer">تم استخراج الكشف من $safeStoreName</div>
         </div>
         </body></html>
     """.trimIndent()
