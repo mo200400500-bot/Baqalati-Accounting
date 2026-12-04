@@ -5,14 +5,19 @@ import android.print.PrintAttributes
 import android.print.PrintManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 
@@ -26,6 +31,10 @@ fun PartyStatementScreen(
     var fromDate by remember(party.id) { mutableStateOf("") }
     var toDate by remember(party.id) { mutableStateOf("") }
     val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("baqalati_settings", Context.MODE_PRIVATE) }
+    val storeName = StoreBranding.getStoreName(prefs)
+    val customBitmap = remember { StoreBranding.loadCustomLogoBitmap(context, prefs) }
+    val showFallbackLogo = StoreBranding.useDefaultLogoFallback(prefs)
 
     val allEntries = remember(party.id) { db.partyStatement(party.id) }
     val previousBalance = allEntries
@@ -48,7 +57,28 @@ fun PartyStatementScreen(
             .padding(16.dp)
     ) {
         TextButton(onClick = onBack) { Text("رجوع") }
-        Text("كشف حساب ${party.name}", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (customBitmap != null) {
+                Image(
+                    bitmap = customBitmap.asImageBitmap(),
+                    contentDescription = storeName,
+                    modifier = Modifier.size(44.dp),
+                    contentScale = ContentScale.Fit
+                )
+            } else if (showFallbackLogo) {
+                Image(
+                    painter = painterResource(id = R.drawable.ic_baqalati_logo),
+                    contentDescription = storeName,
+                    modifier = Modifier.size(44.dp),
+                    contentScale = ContentScale.Fit
+                )
+            }
+            Column {
+                Text(storeName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                Text("كشف حساب ${party.name}", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            }
+        }
         Spacer(Modifier.height(12.dp))
 
         OutlinedTextField(
@@ -158,7 +188,6 @@ private fun SummaryLine(label: String, value: Double, bold: Boolean = false) {
 private fun statementMoney(value: Double): String =
     String.format(Locale.US, "%,.2f", value)
 
-
 private fun printPartyStatement(
     context: Context,
     partyName: String,
@@ -186,8 +215,9 @@ private fun printPartyStatement(
     val totalDebits = entries.sumOf { it.increase }
     val totalCredits = entries.sumOf { it.decrease }
     val closingBalance = openingBalance + totalDebits - totalCredits
-    val storeName = context.getSharedPreferences("baqalati_settings", Context.MODE_PRIVATE)
-        .getString("store_name", "بقالتي") ?: "بقالتي"
+    val prefs = context.getSharedPreferences("baqalati_settings", Context.MODE_PRIVATE)
+    val storeName = StoreBranding.getStoreName(prefs)
+    val logoHeaderHtml = StoreBranding.buildHtmlLogoHeader(context, prefs)
 
     val html = """
         <html><head><meta charset="UTF-8">
@@ -203,13 +233,7 @@ private fun printPartyStatement(
         tr:nth-child(even){background:#f8fafc}
         .footer{margin-top:30px;text-align:center;color:#64748b;font-size:12px}
         </style></head><body>
-        <div style="text-align:center">
-        <svg viewBox="0 0 100 100" width="54" height="54">
-          <rect x="5" y="5" width="90" height="90" rx="22" fill="#16734a"/>
-          <path d="M28 39h44l-4 43H32z" fill="#fff"/>
-          <path d="M38 40c0-11 5-18 12-18s12 7 12 18" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round"/>
-          <path d="M50 49v23M39 60h22" stroke="#16734a" stroke-width="5" stroke-linecap="round"/>
-        </svg></div>
+        $logoHeaderHtml
         <h2>${storeName.htmlEscape()}</h2><div class="subtitle">كشف حساب: ${partyName.htmlEscape()}</div>
         <p>الفترة: ${(fromDate.ifBlank { "البداية" }).htmlEscape()} إلى ${(toDate.ifBlank { "النهاية" }).htmlEscape()}</p>
         <div class="summary"><p>الرصيد السابق: ${statementMoney(openingBalance)}</p>
@@ -219,7 +243,7 @@ private fun printPartyStatement(
         <table><tr><th>التاريخ</th><th>البيان والتفاصيل</th>
         <th>عليكم</th><th>لكم واصل</th><th>الرصيد</th></tr>
         $rows
-        </table><div class="footer">تم استخراج الكشف من نظام بقالتي المحاسبي</div>
+        </table><div class="footer">تم استخراج الكشف من ${storeName.htmlEscape()}</div>
         </body></html>
     """.trimIndent()
 
