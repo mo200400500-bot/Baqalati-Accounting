@@ -62,6 +62,8 @@ fun printMultiItemInvoiceReceipt(
         prefs.getString("store_phone", "").orEmpty(),
         prefs.getString("store_phone2", "").orEmpty()
     ).filter { it.isNotBlank() }.joinToString(" | ") else ""
+    val storeName = StoreBranding.getStoreName(prefs)
+    val logoHeaderHtml = StoreBranding.buildHtmlLogoHeader(context, prefs)
 
     val itemRows = lines.joinToString("") { line ->
         val lineTotal = line.qty * line.unitPrice
@@ -79,7 +81,6 @@ fun printMultiItemInvoiceReceipt(
         body{font-family:sans-serif;direction:rtl;margin:24px;color:#111;${if (receiptWidth) "width:72mm;margin:4mm auto;font-size:12px" else "max-width:190mm;margin:12mm auto"}}
         h2{text-align:center;margin-bottom:4px}
         .brand{text-align:center;margin-bottom:6px}
-        .brand svg{width:54px;height:54px}
         .center{text-align:center}
         .muted{color:#555;font-size:12px}
         hr{border:0;border-top:1px dashed #777;margin:14px 0}
@@ -91,15 +92,8 @@ fun printMultiItemInvoiceReceipt(
         .total{font-size:18px;font-weight:bold}
         .footer{text-align:center;margin-top:28px}
         </style></head><body>
-        <div class="brand">
-        <svg viewBox="0 0 100 100" role="img" aria-label="شعار بقالتي">
-          <rect x="5" y="5" width="90" height="90" rx="22" fill="#16734a"/>
-          <path d="M28 39h44l-4 43H32z" fill="#fff"/>
-          <path d="M38 40c0-11 5-18 12-18s12 7 12 18" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round"/>
-          <path d="M50 49v23M39 60h22" stroke="#16734a" stroke-width="5" stroke-linecap="round"/>
-          <circle cx="72" cy="25" r="8" fill="#f4c542"/>
-        </svg></div>
-        <h2>${invoiceHtmlEscape(prefs.getString("store_name", "بقالتي") ?: "بقالتي")}</h2>
+        $logoHeaderHtml
+        <h2>${invoiceHtmlEscape(storeName)}</h2>
         <div class="center muted">${invoiceHtmlEscape(storeAddress)}</div>
         <div class="center muted">${invoiceHtmlEscape(storePhone)}</div>
         <hr><h3 class="center">${invoiceHtmlEscape(title)}</h3>
