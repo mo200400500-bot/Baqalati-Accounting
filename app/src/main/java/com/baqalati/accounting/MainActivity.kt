@@ -1384,6 +1384,48 @@ private fun DataScreen(
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
         ) {
             Column(Modifier.weight(1f)) {
+                private fun normalizePhoneForMessaging(rawPhone: String): String {
+    val digits = rawPhone.filter { it.isDigit() }
+    return when {
+        digits.startsWith("00967") -> digits.removePrefix("00")
+        digits.startsWith("967") -> digits
+        digits.startsWith("7") && digits.length == 9 -> "967$digits"
+        else -> digits
+    }
+}
+
+private fun sendWhatsAppNotification(context: android.content.Context, rawPhone: String, text: String) {
+    val phone = normalizePhoneForMessaging(rawPhone)
+    if (phone.isBlank()) {
+        Toast.makeText(context, "لا يوجد رقم هاتف مسجل", Toast.LENGTH_SHORT).show()
+        return
+    }
+    val url = "https://wa.me/$phone?text=${android.net.Uri.encode(text)}"
+    runCatching {
+        val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+    }.onFailure {
+        Toast.makeText(context, "تعذر فتح واتساب", Toast.LENGTH_SHORT).show()
+    }
+}
+
+private fun sendSmsNotification(context: android.content.Context, rawPhone: String, text: String) {
+    val digits = rawPhone.filter { it.isDigit() || it == '+' }
+    if (digits.isBlank()) {
+        Toast.makeText(context, "لا يوجد رقم هاتف مسجل", Toast.LENGTH_SHORT).show()
+        return
+    }
+    runCatching {
+        val intent = android.content.Intent(android.content.Intent.ACTION_SENDTO, android.net.Uri.parse("smsto:$digits"))
+        intent.putExtra("sms_body", text)
+        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+    }.onFailure {
+        Toast.makeText(context, "تعذر فتح تطبيق الرسائل النصية", Toast.LENGTH_SHORT).show()
+    }
+}
+
                 Text(p.name, fontWeight = FontWeight.Bold)
                 Text("${p.sku.ifBlank { "بدون باركود" }} | ${qtyText(p.qty)} ${p.unit} | تكلفة ${money(p.cost)} | بيع ${money(p.price)} | حد ${qtyText(p.minQty)}")
             }
