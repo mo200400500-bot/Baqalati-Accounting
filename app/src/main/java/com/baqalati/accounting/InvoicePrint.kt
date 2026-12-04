@@ -74,6 +74,23 @@ fun printMultiItemInvoiceReceipt(
     val logoHeaderHtml = StoreBranding.buildHtmlLogoHeader(context, prefs)
     val formattedDate = formatInvoiceDate12h()
 
+    val bodyPadding = if (receiptWidth) "10px" else "24px"
+    val bodyWidthRule = if (receiptWidth) {
+        "width: 76mm; margin: 0 auto; font-size: 12px;"
+    } else {
+        "max-width: 195mm; margin: 0 auto;"
+    }
+    val sheetPadding = if (receiptWidth) "12px" else "24px"
+    val headerPadding = if (receiptWidth) "12px" else "18px"
+    val headerTitleSize = if (receiptWidth) "17px" else "24px"
+    val docTitleSize = if (receiptWidth) "14px" else "18px"
+    val gridColumns = if (receiptWidth) "1fr" else "repeat(3, 1fr)"
+    val cellFontSize = if (receiptWidth) "11px" else "13px"
+    val statusBadgeText = if (remaining <= 0.001) "مسددة بالكامل" else "آجل / متبقي"
+    val addressHtml = if (storeAddress.isNotBlank()) "<div>${invoiceHtmlEscape(storeAddress)}</div>" else ""
+    val phoneHtml = if (storePhone.isNotBlank()) "<div>${invoiceHtmlEscape(storePhone)}</div>" else ""
+    val footerText = invoiceHtmlEscape(prefs.getString("receipt_footer", "شكراً لتعاملكم معنا") ?: "")
+
     val itemRows = lines.mapIndexed { idx, line ->
         val lineTotal = line.qty * line.unitPrice
         "<tr>" +
@@ -93,27 +110,27 @@ fun printMultiItemInvoiceReceipt(
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
             direction: rtl;
             margin: 0;
-            padding: ${if (receiptWidth) "10px" else "24px"};
+            padding: $bodyPadding;
             background: #f8fafc;
             color: #0f172a;
-            ${if (receiptWidth) "width: 76mm; margin: 0 auto; font-size: 12px;" else "max-width: 195mm; margin: 0 auto;"}
+            $bodyWidthRule
         }
         .sheet {
             background: #ffffff;
             border: 1px solid #e2e8f0;
             border-radius: 16px;
-            padding: ${if (receiptWidth) "12px" else "24px"};
+            padding: $sheetPadding;
             box-shadow: 0 8px 24px rgba(15, 23, 42, 0.06);
         }
         .header-box {
             background: linear-gradient(135deg, #0f766e 0%, #166534 100%);
             color: #ffffff;
             border-radius: 14px;
-            padding: ${if (receiptWidth) "12px" else "18px"};
+            padding: $headerPadding;
             text-align: center;
             margin-bottom: 16px;
         }
-        .header-box h2 { margin: 6px 0 4px; font-size: ${if (receiptWidth) "17px" else "24px"}; font-weight: 800; }
+        .header-box h2 { margin: 6px 0 4px; font-size: $headerTitleSize; font-weight: 800; }
         .header-meta { font-size: 12px; opacity: 0.92; line-height: 1.6; }
         .doc-banner {
             display: flex;
@@ -127,7 +144,7 @@ fun printMultiItemInvoiceReceipt(
             border-radius: 10px;
             margin-bottom: 14px;
         }
-        .doc-title { font-size: ${if (receiptWidth) "14px" else "18px"}; font-weight: 800; color: #0f172a; }
+        .doc-title { font-size: $docTitleSize; font-weight: 800; color: #0f172a; }
         .badge {
             background: #dcfce7;
             color: #166534;
@@ -138,7 +155,7 @@ fun printMultiItemInvoiceReceipt(
         }
         .info-grid {
             display: grid;
-            grid-template-columns: ${if (receiptWidth) "1fr" : "repeat(3, 1fr)"};
+            grid-template-columns: $gridColumns;
             gap: 8px;
             margin-bottom: 14px;
         }
@@ -155,7 +172,7 @@ fun printMultiItemInvoiceReceipt(
             background: #0f172a;
             color: #ffffff;
             padding: 9px 6px;
-            font-size: ${if (receiptWidth) "11px" else "13px"};
+            font-size: $cellFontSize;
             text-align: center;
         }
         th:first-child { border-top-right-radius: 8px; }
@@ -164,7 +181,7 @@ fun printMultiItemInvoiceReceipt(
             padding: 9px 6px;
             border-bottom: 1px solid #e2e8f0;
             text-align: center;
-            font-size: ${if (receiptWidth) "11px" else "13px"};
+            font-size: $cellFontSize;
         }
         td.item-name { text-align: right; font-weight: 600; }
         td.line-total { text-align: left; font-weight: 700; color: #0f172a; }
@@ -203,14 +220,14 @@ fun printMultiItemInvoiceReceipt(
                 $logoHeaderHtml
                 <h2>${invoiceHtmlEscape(storeName)}</h2>
                 <div class="header-meta">
-                    ${if (storeAddress.isNotBlank()) "<div>${invoiceHtmlEscape(storeAddress)}</div>" else ""}
-                    ${if (storePhone.isNotBlank()) "<div>${invoiceHtmlEscape(storePhone)}</div>" else ""}
+                    $addressHtml
+                    $phoneHtml
                 </div>
             </div>
 
             <div class="doc-banner">
                 <span class="doc-title">${invoiceHtmlEscape(title)}</span>
-                <span class="badge">${if (remaining <= 0.001) "مسددة بالكامل" else "آجل / متبقي"}</span>
+                <span class="badge">$statusBadgeText</span>
             </div>
 
             <div class="info-grid">
@@ -247,7 +264,7 @@ fun printMultiItemInvoiceReceipt(
                 <div class="sum-row grand"><span>المتبقي</span><span>${invoiceMoney(remaining, currency)}</span></div>
             </div>
 
-            <div class="footer">${invoiceHtmlEscape(prefs.getString("receipt_footer", "شكراً لتعاملكم معنا") ?: "")}</div>
+            <div class="footer">$footerText</div>
         </div>
         </body></html>
     """.trimIndent()
