@@ -19,6 +19,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 @Composable
@@ -58,25 +60,37 @@ fun PartyStatementScreen(
     ) {
         TextButton(onClick = onBack) { Text("رجوع") }
 
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (customBitmap != null) {
-                Image(
-                    bitmap = customBitmap.asImageBitmap(),
-                    contentDescription = storeName,
-                    modifier = Modifier.size(44.dp),
-                    contentScale = ContentScale.Fit
-                )
-            } else if (showFallbackLogo) {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_baqalati_logo),
-                    contentDescription = storeName,
-                    modifier = Modifier.size(44.dp),
-                    contentScale = ContentScale.Fit
-                )
-            }
-            Column {
-                Text(storeName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                Text("كشف حساب ${party.name}", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+        ) {
+            Row(
+                modifier = Modifier.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (customBitmap != null) {
+                    Image(
+                        bitmap = customBitmap.asImageBitmap(),
+                        contentDescription = storeName,
+                        modifier = Modifier.size(48.dp),
+                        contentScale = ContentScale.Fit
+                    )
+                } else if (showFallbackLogo) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_baqalati_logo),
+                        contentDescription = storeName,
+                        modifier = Modifier.size(48.dp),
+                        contentScale = ContentScale.Fit
+                    )
+                }
+                Column {
+                    Text(storeName, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    Text("كشف حساب ${party.name}", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    if (party.phone.isNotBlank()) {
+                        Text("هاتف: ${party.phone}", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
             }
         }
         Spacer(Modifier.height(12.dp))
@@ -101,7 +115,7 @@ fun PartyStatementScreen(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
         ) {
-            Column(Modifier.padding(12.dp)) {
+            Column(Modifier.padding(14.dp)) {
                 SummaryLine("الرصيد السابق", previousBalance)
                 SummaryLine("إجمالي عليكم (الفواتير)", totalDebits)
                 SummaryLine("إجمالي لكم واصل (سندات القبض/الصرف)", totalCredits)
@@ -120,7 +134,7 @@ fun PartyStatementScreen(
             },
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text("طباعة / حفظ PDF")
+            Text("طباعة / حفظ PDF بتصميم حديث")
         }
 
         Spacer(Modifier.height(12.dp))
@@ -153,7 +167,7 @@ fun PartyStatementScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            "التاريخ: ${entry.date}",
+                            "التاريخ: ${formatStatementRowDate12h(entry.date)}",
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.Bold
                         )
@@ -172,6 +186,15 @@ fun PartyStatementScreen(
             }
         }
     }
+}
+
+private fun formatStatementRowDate12h(rawDate: String): String {
+    return runCatching {
+        val parser = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+        val dt = parser.parse(rawDate) ?: return rawDate
+        SimpleDateFormat("yyyy-MM-dd hh:mm a", Locale.US).format(dt)
+            .replace("AM", "ص").replace("PM", "م")
+    }.getOrDefault(rawDate)
 }
 
 @Composable
@@ -204,11 +227,11 @@ private fun printPartyStatement(
         val debitText = if (entry.increase > 0) statementMoney(entry.increase) else "-"
         val creditText = if (entry.decrease > 0) statementMoney(entry.decrease) else "-"
         rows.append(
-            "<tr><td>${entry.date.htmlEscape()}</td>" +
+            "<tr><td>${formatStatementRowDate12h(entry.date).htmlEscape()}</td>" +
             "<td style='text-align:right'>${entry.description.htmlEscape()}</td>" +
             "<td>$debitText</td>" +
             "<td>$creditText</td>" +
-            "<td>${statementMoney(balance)}</td></tr>"
+            "<td style='font-weight:bold'>${statementMoney(balance)}</td></tr>"
         )
     }
 
@@ -218,32 +241,53 @@ private fun printPartyStatement(
     val prefs = context.getSharedPreferences("baqalati_settings", Context.MODE_PRIVATE)
     val storeName = StoreBranding.getStoreName(prefs)
     val logoHeaderHtml = StoreBranding.buildHtmlLogoHeader(context, prefs)
+    val printedAt12h = SimpleDateFormat("yyyy-MM-dd hh:mm a", Locale.US).format(Date())
+        .replace("AM", "ص").replace("PM", "م")
 
     val html = """
-        <html><head><meta charset="UTF-8">
+        <!doctype html><html lang="ar" dir="rtl"><head><meta charset="UTF-8">
         <style>
-        @page{size:A4;margin:15mm}
-        body{font-family:sans-serif;direction:rtl;padding:20px;color:#202938}
-        h2{text-align:center;font-size:24px;margin-bottom:8px}
-        .subtitle{text-align:center;color:#64748b;margin-bottom:24px}
-        .summary{background:#f1f5f9;padding:12px;border-radius:8px;margin:16px 0}
-        table{width:100%;border-collapse:collapse;margin-top:18px}
-        th{background:#1e3a5f;color:white}
-        th,td{border:1px solid #cbd5e1;padding:9px;text-align:center}
+        @page{size:A4;margin:14mm}
+        body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;direction:rtl;margin:0;padding:18px;background:#f8fafc;color:#0f172a}
+        .sheet{background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:22px}
+        .hero{background:linear-gradient(135deg,#0f172a 0%,#0f766e 100%);color:#fff;border-radius:14px;padding:18px;text-align:center;margin-bottom:16px}
+        .hero h2{margin:6px 0 4px;font-size:22px}
+        .hero .sub{font-size:14px;opacity:0.95}
+        .meta{display:flex;justify-content:space-between;font-size:12px;color:#475569;margin-bottom:14px}
+        .summary{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:14px 0}
+        .box{background:#f1f5f9;border-radius:12px;padding:12px;text-align:center}
+        .box .lbl{font-size:11px;color:#64748b}
+        .box .val{font-size:15px;font-weight:800;margin-top:4px;color:#0f172a}
+        .box.highlight{background:#dcfce7;border:1px solid #86efac}
+        .box.highlight .val{color:#166534}
+        table{width:100%;border-collapse:collapse;margin-top:14px}
+        th{background:#0f172a;color:#fff;padding:10px 8px;font-size:12px}
+        td{border-bottom:1px solid #e2e8f0;padding:9px 8px;text-align:center;font-size:12px}
         tr:nth-child(even){background:#f8fafc}
-        .footer{margin-top:30px;text-align:center;color:#64748b;font-size:12px}
+        .footer{margin-top:22px;text-align:center;color:#64748b;font-size:11px}
         </style></head><body>
-        $logoHeaderHtml
-        <h2>${storeName.htmlEscape()}</h2><div class="subtitle">كشف حساب: ${partyName.htmlEscape()}</div>
-        <p>الفترة: ${(fromDate.ifBlank { "البداية" }).htmlEscape()} إلى ${(toDate.ifBlank { "النهاية" }).htmlEscape()}</p>
-        <div class="summary"><p>الرصيد السابق: ${statementMoney(openingBalance)}</p>
-        <p>إجمالي عليكم: ${statementMoney(totalDebits)}</p>
-        <p>إجمالي لكم واصل: ${statementMoney(totalCredits)}</p>
-        <p><b>الرصيد المتبقي: ${statementMoney(closingBalance)}</b></p></div>
-        <table><tr><th>التاريخ</th><th>البيان والتفاصيل</th>
-        <th>عليكم</th><th>لكم واصل</th><th>الرصيد</th></tr>
-        $rows
-        </table><div class="footer">تم استخراج الكشف من ${storeName.htmlEscape()}</div>
+        <div class="sheet">
+            <div class="hero">
+                $logoHeaderHtml
+                <h2>${storeName.htmlEscape()}</h2>
+                <div class="sub">كشف حساب: ${partyName.htmlEscape()}</div>
+            </div>
+            <div class="meta">
+                <span>الفترة: ${(fromDate.ifBlank { "البداية" }).htmlEscape()} إلى ${(toDate.ifBlank { "النهاية" }).htmlEscape()}</span>
+                <span>تاريخ الطباعة: ${printedAt12h.htmlEscape()}</span>
+            </div>
+            <div class="summary">
+                <div class="box"><div class="lbl">الرصيد السابق</div><div class="val">${statementMoney(openingBalance)}</div></div>
+                <div class="box"><div class="lbl">إجمالي عليكم</div><div class="val">${statementMoney(totalDebits)}</div></div>
+                <div class="box"><div class="lbl">إجمالي لكم واصل</div><div class="val">${statementMoney(totalCredits)}</div></div>
+                <div class="box highlight"><div class="lbl">الرصيد المتبقي</div><div class="val">${statementMoney(closingBalance)}</div></div>
+            </div>
+            <table>
+                <thead><tr><th>التاريخ</th><th style="text-align:right">البيان والتفاصيل</th><th>عليكم</th><th>لكم واصل</th><th>الرصيد</th></tr></thead>
+                <tbody>$rows</tbody>
+            </table>
+            <div class="footer">تم استخراج الكشف من ${storeName.htmlEscape()}</div>
+        </div>
         </body></html>
     """.trimIndent()
 
