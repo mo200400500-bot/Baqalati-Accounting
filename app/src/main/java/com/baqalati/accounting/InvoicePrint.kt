@@ -6,6 +6,8 @@ import android.print.PrintAttributes
 import android.print.PrintManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 private fun invoiceHtmlEscape(value: String): String =
@@ -15,6 +17,11 @@ private fun invoiceHtmlEscape(value: String): String =
 
 private fun invoiceMoney(value: Double, currency: String): String =
     String.format(Locale.US, "%,.2f", value) + " " + invoiceHtmlEscape(currency)
+
+private fun formatInvoiceDate12h(): String {
+    val raw = SimpleDateFormat("yyyy-MM-dd hh:mm a", Locale.US).format(Date())
+    return raw.replace("AM", "ص").replace("PM", "م")
+}
 
 fun printInvoiceReceipt(
     context: Context,
@@ -48,6 +55,7 @@ fun printMultiItemInvoiceReceipt(
     prefs: SharedPreferences
 ) {
     val total = lines.sumOf { it.qty * it.unitPrice }
+    val remaining = (total - paid).coerceAtLeast(0.0)
     val currency = prefs.getString("currency_name", "ريال يمني") ?: "ريال يمني"
     val title = if (type == "SALE") {
         prefs.getString("invoice_title_sale", "فاتورة مبيعات") ?: "فاتورة مبيعات"
@@ -64,52 +72,183 @@ fun printMultiItemInvoiceReceipt(
     ).filter { it.isNotBlank() }.joinToString(" | ") else ""
     val storeName = StoreBranding.getStoreName(prefs)
     val logoHeaderHtml = StoreBranding.buildHtmlLogoHeader(context, prefs)
+    val formattedDate = formatInvoiceDate12h()
 
-    val itemRows = lines.joinToString("") { line ->
+    val itemRows = lines.mapIndexed { idx, line ->
         val lineTotal = line.qty * line.unitPrice
         "<tr>" +
-            "<td style='text-align:right'>${invoiceHtmlEscape(line.productName)}</td>" +
+            "<td>${idx + 1}</td>" +
+            "<td class='item-name'>${invoiceHtmlEscape(line.productName)}</td>" +
             "<td>${String.format(Locale.US, "%,.2f", line.qty)}</td>" +
             "<td>${invoiceMoney(line.unitPrice, currency)}</td>" +
-            "<td style='text-align:left;font-weight:bold'>${invoiceMoney(lineTotal, currency)}</td>" +
+            "<td class='line-total'>${invoiceMoney(lineTotal, currency)}</td>" +
         "</tr>"
-    }
+    }.joinToString("")
 
     val html = """
         <!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
         <style>
-        body{font-family:sans-serif;direction:rtl;margin:24px;color:#111;${if (receiptWidth) "width:72mm;margin:4mm auto;font-size:12px" else "max-width:190mm;margin:12mm auto"}}
-        h2{text-align:center;margin-bottom:4px}
-        .brand{text-align:center;margin-bottom:6px}
-        .center{text-align:center}
-        .muted{color:#555;font-size:12px}
-        hr{border:0;border-top:1px dashed #777;margin:14px 0}
-        table{width:100%;border-collapse:collapse;margin-top:16px}
-        th{background:#f1f5f9;padding:8px 4px;border-bottom:2px solid #999;text-align:center}
-        td{padding:9px 4px;border-bottom:1px solid #ddd;text-align:center}
-        .summary-table td{text-align:right}
-        .summary-table td:last-child{text-align:left;font-weight:bold}
-        .total{font-size:18px;font-weight:bold}
-        .footer{text-align:center;margin-top:28px}
+        * { box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            direction: rtl;
+            margin: 0;
+            padding: ${if (receiptWidth) "10px" else "24px"};
+            background: #f8fafc;
+            color: #0f172a;
+            ${if (receiptWidth) "width: 76mm; margin: 0 auto; font-size: 12px;" else "max-width: 195mm; margin: 0 auto;"}
+        }
+        .sheet {
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-radius: 16px;
+            padding: ${if (receiptWidth) "12px" else "24px"};
+            box-shadow: 0 8px 24px rgba(15, 23, 42, 0.06);
+        }
+        .header-box {
+            background: linear-gradient(135deg, #0f766e 0%, #166534 100%);
+            color: #ffffff;
+            border-radius: 14px;
+            padding: ${if (receiptWidth) "12px" else "18px"};
+            text-align: center;
+            margin-bottom: 16px;
+        }
+        .header-box h2 { margin: 6px 0 4px; font-size: ${if (receiptWidth) "17px" else "24px"}; font-weight: 800; }
+        .header-meta { font-size: 12px; opacity: 0.92; line-height: 1.6; }
+        .doc-banner {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 8px;
+            background: #f1f5f9;
+            border-right: 4px solid #0f766e;
+            padding: 10px 14px;
+            border-radius: 10px;
+            margin-bottom: 14px;
+        }
+        .doc-title { font-size: ${if (receiptWidth) "14px" else "18px"}; font-weight: 800; color: #0f172a; }
+        .badge {
+            background: #dcfce7;
+            color: #166534;
+            padding: 4px 10px;
+            border-radius: 999px;
+            font-size: 11px;
+            font-weight: 700;
+        }
+        .info-grid {
+            display: grid;
+            grid-template-columns: ${if (receiptWidth) "1fr" : "repeat(3, 1fr)"};
+            gap: 8px;
+            margin-bottom: 14px;
+        }
+        .info-card {
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 10px;
+            padding: 8px 10px;
+        }
+        .info-label { font-size: 11px; color: #64748b; }
+        .info-val { font-size: 13px; font-weight: 700; color: #0f172a; margin-top: 2px; }
+        table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+        th {
+            background: #0f172a;
+            color: #ffffff;
+            padding: 9px 6px;
+            font-size: ${if (receiptWidth) "11px" else "13px"};
+            text-align: center;
+        }
+        th:first-child { border-top-right-radius: 8px; }
+        th:last-child { border-top-left-radius: 8px; }
+        td {
+            padding: 9px 6px;
+            border-bottom: 1px solid #e2e8f0;
+            text-align: center;
+            font-size: ${if (receiptWidth) "11px" else "13px"};
+        }
+        td.item-name { text-align: right; font-weight: 600; }
+        td.line-total { text-align: left; font-weight: 700; color: #0f172a; }
+        .summary-box {
+            margin-top: 16px;
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 12px;
+            padding: 12px 14px;
+        }
+        .sum-row {
+            display: flex;
+            justify-content: space-between;
+            padding: 5px 0;
+            font-size: 13px;
+        }
+        .sum-row.grand {
+            border-top: 1.5px solid #cbd5e1;
+            margin-top: 6px;
+            padding-top: 10px;
+            font-size: 16px;
+            font-weight: 800;
+            color: #166534;
+        }
+        .footer {
+            text-align: center;
+            margin-top: 18px;
+            padding-top: 12px;
+            border-top: 1px dashed #cbd5e1;
+            color: #475569;
+            font-size: 12px;
+        }
         </style></head><body>
-        $logoHeaderHtml
-        <h2>${invoiceHtmlEscape(storeName)}</h2>
-        <div class="center muted">${invoiceHtmlEscape(storeAddress)}</div>
-        <div class="center muted">${invoiceHtmlEscape(storePhone)}</div>
-        <hr><h3 class="center">${invoiceHtmlEscape(title)}</h3>
-        <div>رقم الفاتورة: ${invoiceHtmlEscape(number)}</div>
-        <div>التاريخ: ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(java.util.Date())}</div>
-        <div>الحساب: ${invoiceHtmlEscape(party)}</div>
-        <table>
-        <thead><tr><th style="text-align:right">الصنف</th><th>الكمية</th><th>السعر</th><th style="text-align:left">الإجمالي</th></tr></thead>
-        <tbody>$itemRows</tbody>
-        </table>
-        <table class="summary-table">
-        <tr><td>الإجمالي الكلي</td><td class="total">${invoiceMoney(total, currency)}</td></tr>
-        <tr><td>المدفوع</td><td>${invoiceMoney(paid, currency)}</td></tr>
-        <tr><td>المتبقي</td><td class="total">${invoiceMoney((total-paid).coerceAtLeast(0.0), currency)}</td></tr>
-        </table>
-        <div class="footer">${invoiceHtmlEscape(prefs.getString("receipt_footer", "شكراً لتعاملكم معنا") ?: "")}</div>
+        <div class="sheet">
+            <div class="header-box">
+                $logoHeaderHtml
+                <h2>${invoiceHtmlEscape(storeName)}</h2>
+                <div class="header-meta">
+                    ${if (storeAddress.isNotBlank()) "<div>${invoiceHtmlEscape(storeAddress)}</div>" else ""}
+                    ${if (storePhone.isNotBlank()) "<div>${invoiceHtmlEscape(storePhone)}</div>" else ""}
+                </div>
+            </div>
+
+            <div class="doc-banner">
+                <span class="doc-title">${invoiceHtmlEscape(title)}</span>
+                <span class="badge">${if (remaining <= 0.001) "مسددة بالكامل" else "آجل / متبقي"}</span>
+            </div>
+
+            <div class="info-grid">
+                <div class="info-card">
+                    <div class="info-label">رقم الفاتورة</div>
+                    <div class="info-val">${invoiceHtmlEscape(number)}</div>
+                </div>
+                <div class="info-card">
+                    <div class="info-label">الحساب / العميل</div>
+                    <div class="info-val">${invoiceHtmlEscape(party)}</div>
+                </div>
+                <div class="info-card">
+                    <div class="info-label">التاريخ والوقت (12 ساعة)</div>
+                    <div class="info-val">${invoiceHtmlEscape(formattedDate)}</div>
+                </div>
+            </div>
+
+            <table>
+                <thead>
+                    <tr>
+                        <th>#</th>
+                        <th style="text-align:right">الصنف</th>
+                        <th>الكمية</th>
+                        <th>السعر</th>
+                        <th style="text-align:left">الإجمالي</th>
+                    </tr>
+                </thead>
+                <tbody>$itemRows</tbody>
+            </table>
+
+            <div class="summary-box">
+                <div class="sum-row"><span>الإجمالي الكلي</span><strong>${invoiceMoney(total, currency)}</strong></div>
+                <div class="sum-row"><span>المدفوع</span><strong>${invoiceMoney(paid, currency)}</strong></div>
+                <div class="sum-row grand"><span>المتبقي</span><span>${invoiceMoney(remaining, currency)}</span></div>
+            </div>
+
+            <div class="footer">${invoiceHtmlEscape(prefs.getString("receipt_footer", "شكراً لتعاملكم معنا") ?: "")}</div>
+        </div>
         </body></html>
     """.trimIndent()
 
