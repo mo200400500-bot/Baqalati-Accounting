@@ -1,18 +1,25 @@
 package com.baqalati.accounting
 
+import android.Manifest
 import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
-import android.content.SharedPreferences
+import android.telephony.SmsManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
-import com.journeyapps.barcodescanner.CaptureActivity
-import com.journeyapps.barcodescanner.ScanContract
-import com.journeyapps.barcodescanner.ScanOptions
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,43 +27,52 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.res.painterResource
-import androidx.compose.foundation.Image
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import com.journeyapps.barcodescanner.CaptureActivity
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
@@ -64,27 +80,39 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        NotificationsHelper.ensureChannel(this)
         database = BaqalatiDatabase(this)
-        setContent { MaterialTheme { BaqalatiApp(database, getSharedPreferences("baqalati_settings", MODE_PRIVATE)) } }
+        setContent {
+            MaterialTheme {
+                BaqalatiApp(
+                    database,
+                    getSharedPreferences("baqalati_settings", MODE_PRIVATE)
+                )
+            }
+        }
     }
-    override fun onDestroy() { if (::database.isInitialized) database.close(); super.onDestroy() }
+    override fun onDestroy() {
+        if (::database.isInitialized) database.close()
+        super.onDestroy()
+    }
 }
 
-private data class MenuItem(val title: String, val description: String, val screen: String)
+private data class MenuItem(val title: String, val description: String, val screen: String, val icon: String = "•")
 private val menuItems = listOf(
-    MenuItem("الأصناف والمخزون", "إضافة وتعديل الأصناف ومتابعة الكميات", "products"),
-    MenuItem("فاتورة بيع جديدة", "بيع صنف أو أكثر وتحديث المخزون والصندوق", "sale"),
-    MenuItem("فواتير المبيعات", "سجل آخر فواتير البيع", "sales"),
-    MenuItem("فاتورة شراء جديدة", "شراء صنف أو أكثر وتحديث المخزون والمورد", "purchase"),
-    MenuItem("فواتير المشتريات", "سجل آخر فواتير الشراء", "purchases"),
-    MenuItem("العملاء والديون", "البحث عن عميل وعرض حسابه وكشف حسابه", "customers"),
-    MenuItem("الموردون", "حسابات الموردين والأرصدة المستحقة", "suppliers"),
-    MenuItem("الصندوق", "حركة المقبوضات والمدفوعات", "cash"),
-    MenuItem("تحصيل وسداد الديون", "تحصيل أرصدة العملاء وسداد الموردين", "settlements"),
-    MenuItem("التقارير", "ملخص المخزون والمبيعات والذمم", "reports"),
-    MenuItem("بيانات البقالة", "اسم النشاط وبيانات التواصل", "store"),
-    MenuItem("الإعدادات", "العملة وتنسيق الفواتير", "settings"),
-    MenuItem("النسخ الاحتياطي", "حفظ نسخة أو استعادة بيانات البقالة", "backup")
+    MenuItem("الأصناف والمخزون", "إضافة وتعديل الأصناف والوحدات والتصنيفات", "products", "📦"),
+    MenuItem("فاتورة بيع جديدة", "كاشير بيع متعدد الأصناف والوحدات", "sale", "🛒"),
+    MenuItem("فواتير المبيعات", "سجل آخر فواتير البيع", "sales", "🧾"),
+    MenuItem("فاتورة شراء جديدة", "شراء صنف أو أكثر وتحديث المخزون والمورد", "purchase", "📥"),
+    MenuItem("فواتير المشتريات", "سجل آخر فواتير الشراء", "purchases", "📋"),
+    MenuItem("العملاء والديون", "البحث عن عميل وعرض حسابه وكشف حسابه", "customers", "👥"),
+    MenuItem("الموردون", "حسابات الموردين والأرصدة المستحقة", "suppliers", "🚚"),
+    MenuItem("الصندوق والسندات", "سندات القبض والصرف وربطها بالعميل أو المورد", "cash", "💵"),
+    MenuItem("مصروفات النشاط التجاري", "تسجيل ومتابعة مصروفات البقالة والتشغيل", "expenses", "💸"),
+    MenuItem("تحصيل وسداد الديون", "تحصيل أرصدة العملاء وسداد الموردين", "settlements", "🔄"),
+    MenuItem("التقارير التفصيلية", "فواتير المبيعات والمشتريات وكشف الحساب والمصروفات", "reports", "📊"),
+    MenuItem("بيانات وشعار البقالة", "اختيار اسم وشعار المحل وبيانات التواصل", "store", "🏪"),
+    MenuItem("الإعدادات", "العملة وتنسيق الفواتير", "settings", "⚙️"),
+    MenuItem("النسخ الاحتياطي", "حفظ نسخة أو استعادة بيانات البقالة", "backup", "💾")
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -92,10 +120,50 @@ private val menuItems = listOf(
 fun BaqalatiApp(db: BaqalatiDatabase, prefs: SharedPreferences) {
     val context = LocalContext.current
     var screen by remember { mutableStateOf("home") }
+    var lastNotifyPhone by remember { mutableStateOf("") }
+    var lastNotifyText by remember { mutableStateOf("") }
     var revision by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf("") }
 
-    val title = menuItems.firstOrNull { it.screen == screen }?.title ?: "بقالتي"
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { }
+
+    val smsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted && lastNotifyPhone.isNotBlank() && lastNotifyText.isNotBlank()) {
+            runCatching {
+                val manager = SmsManager.getDefault()
+                val normalized = normalizePhoneForMessaging(lastNotifyPhone)
+                val parts = manager.divideMessage(lastNotifyText)
+                manager.sendMultipartTextMessage(normalized, null, parts, null, null)
+                Toast.makeText(context, "تم إرسال الرسالة النصية تلقائياً", Toast.LENGTH_SHORT).show()
+            }.onFailure {
+                Toast.makeText(context, "تعذر إرسال SMS: ${it.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+        lastNotifyPhone = ""
+        lastNotifyText = ""
+    }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    val storeName = remember(revision) { StoreBranding.getStoreName(prefs) }
+    val customLogoBitmap = remember(revision) { StoreBranding.loadCustomLogoBitmap(context, prefs) }
+    val useFallbackLogo = remember(revision) { StoreBranding.useDefaultLogoFallback(prefs) }
+
+    val title = if (screen == "home") storeName else (menuItems.firstOrNull { it.screen == screen }?.title ?: storeName)
     val bottomItems = listOf(
         Triple("الرئيسية", "home", "⌂"),
         Triple("بيع", "sale", "🛒"),
@@ -108,24 +176,62 @@ fun BaqalatiApp(db: BaqalatiDatabase, prefs: SharedPreferences) {
         message = ""
     }
 
+    fun triggerOperationFeedback(opTitle: String, opDetails: String, targetScreen: String = "home") {
+        Toast.makeText(context, opDetails, Toast.LENGTH_SHORT).show()
+        NotificationsHelper.notifyOperation(context, opTitle, opDetails)
+        if (lastNotifyPhone.isNotBlank() && lastNotifyText.isNotBlank()) {
+            when (prefs.getString("message_send_mode", "SMS")) {
+                "SMS" -> {
+                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED) {
+                        runCatching {
+                            val manager = SmsManager.getDefault()
+                            val normalized = normalizePhoneForMessaging(lastNotifyPhone)
+                            manager.sendMultipartTextMessage(normalized, null, manager.divideMessage(lastNotifyText), null, null)
+                        }.onFailure { Toast.makeText(context, "تعذر إرسال SMS: ${it.message}", Toast.LENGTH_LONG).show() }
+                        lastNotifyPhone = ""; lastNotifyText = ""
+                    } else {
+                        smsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
+                    }
+                }
+                "WHATSAPP" -> {
+                    sendWhatsAppNotification(context, lastNotifyPhone, lastNotifyText)
+                    lastNotifyPhone = ""; lastNotifyText = ""
+                }
+            }
+        }
+        revision++
+        message = opDetails
+        screen = targetScreen
+    }
+
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
         Scaffold(
             topBar = {
                 TopAppBar(
                     title = {
-                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                            Image(
-                                painter = painterResource(id = R.drawable.ic_baqalati_logo),
-                                contentDescription = "شعار بقالتي",
-                                modifier = Modifier.size(34.dp),
-                                contentScale = ContentScale.Fit
-                            )
-                            Spacer(Modifier.width(8.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (customLogoBitmap != null) {
+                                Image(
+                                    bitmap = customLogoBitmap.asImageBitmap(),
+                                    contentDescription = storeName,
+                                    modifier = Modifier.size(34.dp),
+                                    contentScale = ContentScale.Fit
+                                )
+                                Spacer(Modifier.width(8.dp))
+                            } else if (useFallbackLogo) {
+                                Image(
+                                    painter = painterResource(id = R.drawable.ic_baqalati_logo),
+                                    contentDescription = storeName,
+                                    modifier = Modifier.size(34.dp),
+                                    contentScale = ContentScale.Fit
+                                )
+                                Spacer(Modifier.width(8.dp))
+                            }
                             Column {
                                 Text(title, fontWeight = FontWeight.Bold)
                                 if (screen == "home") {
                                     Text(
-                                        "إدارة البقالة والمبيعات",
+                                        "إدارة النشاط التجاري والمبيعات",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -164,7 +270,8 @@ fun BaqalatiApp(db: BaqalatiDatabase, prefs: SharedPreferences) {
             if (screen == "home") {
                 HomeScreen(
                     db = db,
-                    storeName = prefs.getString("store_name", "").orEmpty().ifBlank { "بقالتي" },
+                    prefs = prefs,
+                    storeName = storeName,
                     revision = revision,
                     message = message,
                     onOpen = { screen = it; message = "" },
@@ -175,21 +282,16 @@ fun BaqalatiApp(db: BaqalatiDatabase, prefs: SharedPreferences) {
                     prefs = prefs,
                     modifier = Modifier.padding(padding),
                     onSaved = { text ->
-                        Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
-                        revision++
-                        message = text
-                        screen = "home"
+                        triggerOperationFeedback("تحديث هوية المحل", text, "home")
                     }
                 )
             } else if (screen == "settings") {
                 SettingsScreen(
                     prefs = prefs,
+                    db = db,
                     modifier = Modifier.padding(padding),
                     onSaved = { text ->
-                        Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
-                        revision++
-                        message = text
-                        screen = "home"
+                        triggerOperationFeedback("تحديث الإعدادات", text, "home")
                     }
                 )
             } else if (screen == "backup") {
@@ -197,10 +299,7 @@ fun BaqalatiApp(db: BaqalatiDatabase, prefs: SharedPreferences) {
                     db = db,
                     modifier = Modifier.padding(padding),
                     onSaved = { text ->
-                        Toast.makeText(context, text, Toast.LENGTH_LONG).show()
-                        revision++
-                        message = text
-                        screen = "home"
+                        triggerOperationFeedback("النسخ الاحتياطي", text, "home")
                     }
                 )
             } else {
@@ -208,12 +307,17 @@ fun BaqalatiApp(db: BaqalatiDatabase, prefs: SharedPreferences) {
                     db = db,
                     screen = screen,
                     revision = revision,
+                    lastNotifyPhone = lastNotifyPhone,
+                    lastNotifyText = lastNotifyText,
+                    onUpdateNotify = { phoneVal, textVal ->
+                        lastNotifyPhone = phoneVal
+                        lastNotifyText = textVal
+                    },
+                    onRefreshRevision = { revision++ },
                     modifier = Modifier.padding(padding),
                     onSaved = { text ->
-                        Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
-                        revision++
-                        message = text
-                        screen = if (screen == "products") "products" else "home"
+                        val nextScreen = if (screen == "products" || screen == "customers" || screen == "suppliers") screen else "home"
+                        triggerOperationFeedback("عملية جديدة في $storeName", text, nextScreen)
                     }
                 )
             }
@@ -224,13 +328,28 @@ fun BaqalatiApp(db: BaqalatiDatabase, prefs: SharedPreferences) {
 @Composable
 private fun HomeScreen(
     db: BaqalatiDatabase,
+    prefs: SharedPreferences,
     storeName: String,
     revision: Int,
     message: String,
     onOpen: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val summary = remember(revision) { db.dashboard() }
+    val customLogoBitmap = remember(revision) { StoreBranding.loadCustomLogoBitmap(context, prefs) }
+    val useFallbackLogo = remember(revision) { StoreBranding.useDefaultLogoFallback(prefs) }
+
+    val topGridIcons = listOf(
+        Triple("🛒", "بيع جديد", "sale"),
+        Triple("📦", "الأصناف", "products"),
+        Triple("👥", "العملاء", "customers"),
+        Triple("🚚", "الموردون", "suppliers"),
+        Triple("📥", "شراء جديد", "purchase"),
+        Triple("💵", "الصندوق", "cash"),
+        Triple("💸", "المصروفات", "expenses"),
+        Triple("📊", "التقارير", "reports")
+    )
 
     Column(
         modifier = modifier
@@ -241,51 +360,64 @@ private fun HomeScreen(
     ) {
         Card(
             modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
             colors = CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.primaryContainer
             )
         ) {
-            Column(Modifier.padding(20.dp)) {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_baqalati_logo),
-                    contentDescription = "شعار بقالتي",
-                    modifier = Modifier.size(68.dp),
-                    contentScale = ContentScale.Fit
-                )
+            Column(Modifier.padding(18.dp)) {
+                if (customLogoBitmap != null) {
+                    Image(
+                        bitmap = customLogoBitmap.asImageBitmap(),
+                        contentDescription = storeName,
+                        modifier = Modifier.size(64.dp),
+                        contentScale = ContentScale.Fit
+                    )
+                    Spacer(Modifier.height(6.dp))
+                } else if (useFallbackLogo) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_baqalati_logo),
+                        contentDescription = storeName,
+                        modifier = Modifier.size(64.dp),
+                        contentScale = ContentScale.Fit
+                    )
+                    Spacer(Modifier.height(6.dp))
+                }
                 Text(
                     "مرحباً بك في $storeName",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onPrimaryContainer
                 )
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(4.dp))
                 Text(
-                    "تابع مبيعاتك ومخزونك وحساباتك من مكان واحد",
+                    "تابع مبيعاتك ومشترياتك ومصروفاتك وحسابات عملائك من مكان واحد",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onPrimaryContainer
                 )
-                Spacer(Modifier.height(14.dp))
-                Text(
-                    "البيانات محفوظة محلياً على هذا الجهاز",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                )
+                Spacer(Modifier.height(8.dp))
+                TextButton(onClick = { onOpen("store") }) {
+                    Text("تخصيص اسم وشعار المحل")
+                }
             }
         }
 
-        if (message.isNotBlank()) {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer
-                )
+        // Top Icon Grid directly in the upper section of the home screen
+        Text(
+            "أيقونات الوصول السريع",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold
+        )
+        topGridIcons.chunked(4).forEach { rowItems ->
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    message,
-                    modifier = Modifier.padding(14.dp),
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    fontWeight = FontWeight.Bold
-                )
+                rowItems.forEach { (emoji, label, target) ->
+                    QuickActionCard(emoji, label, Modifier.weight(1f)) {
+                        onOpen(target)
+                    }
+                }
             }
         }
 
@@ -297,7 +429,7 @@ private fun HomeScreen(
 
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             MetricCard("مبيعات اليوم", money(summary.todaySales), Modifier.weight(1f))
-            MetricCard("الصندوق", money(summary.cash), Modifier.weight(1f))
+            MetricCard("الصندوق (مكافئ بالريال اليمني)", money(summary.cash), Modifier.weight(1f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             MetricCard("قيمة المخزون", money(summary.stockValue), Modifier.weight(1f))
@@ -306,23 +438,6 @@ private fun HomeScreen(
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             MetricCard("ديون العملاء", money(summary.customerDebt), Modifier.weight(1f))
             MetricCard("مستحقات الموردين", money(summary.supplierDebt), Modifier.weight(1f))
-        }
-
-        Text(
-            "العمليات السريعة",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            QuickActionCard("🛒", "فاتورة بيع", Modifier.weight(1f)) {
-                onOpen("sale")
-            }
-            QuickActionCard("📦", "فاتورة شراء", Modifier.weight(1f)) {
-                onOpen("purchase")
-            }
-            QuickActionCard("💵", "الصندوق", Modifier.weight(1f)) {
-                onOpen("cash")
-            }
         }
 
         Text(
@@ -336,6 +451,7 @@ private fun HomeScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { onOpen(item.screen) },
+                shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                 )
@@ -344,8 +460,10 @@ private fun HomeScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Text(item.icon, fontSize = 22.sp)
+                    Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
                             item.title,
@@ -367,13 +485,6 @@ private fun HomeScreen(
                 }
             }
         }
-
-        Text(
-            "البيانات محفوظة على الجهاز. أنشئ نسخة احتياطية دورياً من قائمة النسخ الاحتياطي.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(vertical = 8.dp)
-        )
     }
 }
 
@@ -385,6 +496,7 @@ private fun MetricCard(
 ) {
     Card(
         modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.secondaryContainer
         )
@@ -419,6 +531,7 @@ private fun QuickActionCard(
 ) {
     Card(
         modifier = modifier.clickable(onClick = onClick),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.tertiaryContainer
         )
@@ -426,14 +539,14 @@ private fun QuickActionCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 16.dp, horizontal = 6.dp),
-            horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally
+                .padding(vertical = 12.dp, horizontal = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text(symbol, fontSize = 23.sp)
-            Spacer(Modifier.height(7.dp))
+            Text(symbol, fontSize = 21.sp)
+            Spacer(Modifier.height(5.dp))
             Text(
                 label,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onTertiaryContainer
             )
@@ -441,26 +554,36 @@ private fun QuickActionCard(
     }
 }
 
-
 @Composable
 private fun StoreProfileScreen(
     prefs: SharedPreferences,
     modifier: Modifier = Modifier,
     onSaved: (String) -> Unit
 ) {
-    var storeName by remember {
-        mutableStateOf(prefs.getString("store_name", "").orEmpty())
-    }
-    var address by remember {
-        mutableStateOf(prefs.getString("store_address", "").orEmpty())
-    }
-    var phone by remember {
-        mutableStateOf(prefs.getString("store_phone", "").orEmpty())
-    }
-    var phone2 by remember {
-        mutableStateOf(prefs.getString("store_phone2", "").orEmpty())
-    }
+    val context = LocalContext.current
+    var storeName by remember { mutableStateOf(prefs.getString("store_name", "").orEmpty()) }
+    var address by remember { mutableStateOf(prefs.getString("store_address", "").orEmpty()) }
+    var phone by remember { mutableStateOf(prefs.getString("store_phone", "").orEmpty()) }
+    var phone2 by remember { mutableStateOf(prefs.getString("store_phone2", "").orEmpty()) }
+    var logoRevision by remember { mutableIntStateOf(0) }
+    var useDefaultFallback by remember { mutableStateOf(StoreBranding.useDefaultLogoFallback(prefs)) }
     var error by remember { mutableStateOf("") }
+
+    val customBitmap = remember(logoRevision) { StoreBranding.loadCustomLogoBitmap(context, prefs) }
+
+    val logoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            val saved = StoreBranding.saveCustomLogoFromUri(context, prefs, uri)
+            if (saved) {
+                logoRevision++
+                error = ""
+            } else {
+                error = "تعذر تحميل صورة الشعار المختارة"
+            }
+        }
+    }
 
     Column(
         modifier = modifier
@@ -470,17 +593,67 @@ private fun StoreProfileScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            "بيانات البقالة",
+            "هوية وشعار المحل",
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold
         )
         Text(
-            "أدخل بيانات نشاطك التجاري. ستبقى محفوظة على هذا الجهاز.",
+            "اختر اسم المحل وشعاره الخاص ليظهر في كشف حساب العميل والفواتير. يمكنك أيضاً عدم عرض أي شعار.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
-        Field("اسم البقالة *", storeName, { storeName = it })
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("شعار المحل", fontWeight = FontWeight.Bold)
+                if (customBitmap != null) {
+                    Image(
+                        bitmap = customBitmap.asImageBitmap(),
+                        contentDescription = "شعار المحل",
+                        modifier = Modifier.size(84.dp),
+                        contentScale = ContentScale.Fit
+                    )
+                } else if (useDefaultFallback) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_baqalati_logo),
+                        contentDescription = "الشعار الافتراضي",
+                        modifier = Modifier.size(84.dp),
+                        contentScale = ContentScale.Fit
+                    )
+                } else {
+                    Text("لا يوجد شعار مفعل حالياً (سيظهر اسم المحل فقط)", style = MaterialTheme.typography.bodySmall)
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { logoPicker.launch("image/*") }, modifier = Modifier.weight(1f)) {
+                        Text(if (customBitmap != null) "تغيير شعار المحل" else "اختيار شعار من المعرض")
+                    }
+                    if (customBitmap != null) {
+                        OutlinedButton(onClick = {
+                            StoreBranding.clearCustomLogo(context, prefs)
+                            logoRevision++
+                        }) {
+                            Text("حذف الشعار")
+                        }
+                    }
+                }
+
+                if (customBitmap == null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("استخدام شعار التطبيق الافتراضي عند عدم اختيار شعار", modifier = Modifier.weight(1f))
+                        Switch(checked = useDefaultFallback, onCheckedChange = {
+                            useDefaultFallback = it
+                            prefs.edit().putBoolean("use_default_logo_fallback", it).apply()
+                        })
+                    }
+                }
+            }
+        }
+
+        Field("اسم البقالة / المحل *", storeName, { storeName = it })
         Field("العنوان", address, { address = it })
         Field("رقم الهاتف", phone, { phone = it })
         Field("رقم هاتف إضافي", phone2, { phone2 = it })
@@ -492,21 +665,22 @@ private fun StoreProfileScreen(
         Button(
             onClick = {
                 if (storeName.isBlank()) {
-                    error = "يرجى إدخال اسم البقالة"
+                    error = "يرجى إدخال اسم البقالة أو المحل"
                 } else {
                     prefs.edit()
                         .putString("store_name", storeName.trim())
                         .putString("store_address", address.trim())
                         .putString("store_phone", phone.trim())
                         .putString("store_phone2", phone2.trim())
+                        .putBoolean("use_default_logo_fallback", useDefaultFallback)
                         .apply()
                     error = ""
-                    onSaved("تم حفظ بيانات البقالة")
+                    onSaved("تم حفظ بيانات وشعار المحل: ${storeName.trim()}")
                 }
             },
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text("حفظ بيانات البقالة")
+            Text("حفظ بيانات وشعار المحل")
         }
     }
 }
@@ -514,19 +688,16 @@ private fun StoreProfileScreen(
 @Composable
 private fun SettingsScreen(
     prefs: SharedPreferences,
+    db: BaqalatiDatabase,
     modifier: Modifier = Modifier,
     onSaved: (String) -> Unit
 ) {
-    var currency by remember {
-        mutableStateOf(
-            prefs.getString("currency_name", "ريال يمني").orEmpty()
-        )
-    }
-    var receiptFooter by remember {
-        mutableStateOf(
-            prefs.getString("receipt_footer", "شكراً لتعاملكم معنا").orEmpty()
-        )
-    }
+    var currency by remember { mutableStateOf(prefs.getString("currency_name", "ريال يمني").orEmpty()) }
+    var defaultCashCurrency by remember { mutableStateOf(prefs.getString("default_cash_currency", "YER").orEmpty()) }
+    var sendMode by remember { mutableStateOf(prefs.getString("message_send_mode", "SMS").orEmpty()) }
+    var sarRate by remember { mutableStateOf(prefs.getString("exchange_SAR", "140").orEmpty()) }
+    var usdRate by remember { mutableStateOf(prefs.getString("exchange_USD", "530").orEmpty()) }
+    var receiptFooter by remember { mutableStateOf(prefs.getString("receipt_footer", "شكراً لتعاملكم معنا").orEmpty()) }
     var saleInvoiceTitle by remember { mutableStateOf(prefs.getString("invoice_title_sale", "فاتورة مبيعات").orEmpty()) }
     var purchaseInvoiceTitle by remember { mutableStateOf(prefs.getString("invoice_title_purchase", "فاتورة مشتريات").orEmpty()) }
     var paperSize by remember { mutableStateOf(prefs.getString("paper_size", "A4").orEmpty()) }
@@ -541,19 +712,24 @@ private fun SettingsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(
-            "إعدادات التطبيق",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold
-        )
-
-        Text(
-            "التفضيلات التالية تحفظ محلياً على الجهاز.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-
-        Field("اسم العملة", currency, { currency = it })
+        Text("إعدادات التطبيق", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text("العملات المتاحة", fontWeight = FontWeight.Bold)
+        Text("الريال اليمني (YER) — الريال السعودي (SAR) — الدولار الأمريكي (USD)")
+        Text("العملة الافتراضية للصندوق", fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("YER" to "يمني", "SAR" to "سعودي", "USD" to "دولار").forEach { (code, label) ->
+                FilterChip(selected = defaultCashCurrency == code, onClick = { defaultCashCurrency = code }, label = { Text(label) })
+            }
+        }
+        Field("سعر صرف الريال السعودي مقابل اليمني", sarRate, { sarRate = it })
+        Field("سعر صرف الدولار مقابل اليمني", usdRate, { usdRate = it })
+        Text("طريقة إرسال رسائل العملاء", fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = sendMode == "SMS", onClick = { sendMode = "SMS" }, label = { Text("SMS") })
+            FilterChip(selected = sendMode == "WHATSAPP", onClick = { sendMode = "WHATSAPP" }, label = { Text("واتساب") })
+        }
+        Text("إرسال SMS يتم بعد منح صلاحية الرسائل. واتساب يفتح المحادثة برسالة جاهزة ويتطلب ضغط إرسال من داخل واتساب.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Field("اسم العملة المعروض على الفواتير", currency, { currency = it })
         Field("عنوان فاتورة البيع", saleInvoiceTitle, { saleInvoiceTitle = it })
         Field("عنوان فاتورة الشراء", purchaseInvoiceTitle, { purchaseInvoiceTitle = it })
         Field("عبارة أسفل الفاتورة", receiptFooter, { receiptFooter = it })
@@ -562,15 +738,14 @@ private fun SettingsScreen(
             Button(onClick = { paperSize = "A4" }) { Text(if (paperSize == "A4") "✓ A4" else "A4") }
             Button(onClick = { paperSize = "RECEIPT" }) { Text(if (paperSize == "RECEIPT") "✓ إيصال" else "إيصال") }
         }
-        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Text("إظهار عنوان البقالة في الفاتورة", modifier = Modifier.weight(1f))
             Switch(checked = showAddress, onCheckedChange = { showAddress = it })
         }
-        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Text("إظهار الهاتف في الفاتورة", modifier = Modifier.weight(1f))
             Switch(checked = showPhone, onCheckedChange = { showPhone = it })
         }
-        Text("يُستخدم الشعار وبيانات البقالة والعملة والتفضيلات أعلاه مباشرة عند طباعة الفواتير.")
 
         if (error.isNotBlank()) {
             Text(error, color = MaterialTheme.colorScheme.error)
@@ -579,10 +754,18 @@ private fun SettingsScreen(
         Button(
             onClick = {
                 if (currency.isBlank()) {
-                    error = "يرجى إدخال اسم العملة"
+                    error = "يرجى إدخال اسم عملة الأساس"
+                } else if ((sarRate.toDoubleOrNull() ?: 0.0) <= 0 || (usdRate.toDoubleOrNull() ?: 0.0) <= 0) {
+                    error = "أسعار الصرف يجب أن تكون أرقاماً موجبة وأكبر من صفر"
                 } else {
+                    db.updateCurrencyRate("SAR", sarRate.toDouble())
+                    db.updateCurrencyRate("USD", usdRate.toDouble())
                     prefs.edit()
                         .putString("currency_name", currency.trim())
+                        .putString("default_cash_currency", defaultCashCurrency)
+                        .putString("message_send_mode", sendMode)
+                        .putString("exchange_SAR", sarRate.trim())
+                        .putString("exchange_USD", usdRate.trim())
                         .putString("receipt_footer", receiptFooter.trim())
                         .putString("invoice_title_sale", saleInvoiceTitle.trim())
                         .putString("invoice_title_purchase", purchaseInvoiceTitle.trim())
@@ -591,7 +774,7 @@ private fun SettingsScreen(
                         .putBoolean("print_phone", showPhone)
                         .apply()
                     error = ""
-                    onSaved("تم حفظ الإعدادات")
+                    onSaved("تم حفظ الإعدادات بنجاح")
                 }
             },
             modifier = Modifier.fillMaxWidth()
@@ -613,20 +796,47 @@ private fun portraitScanOptions(promptText: String): ScanOptions {
 }
 
 @Composable
-private fun DataScreen(db: BaqalatiDatabase, screen: String, revision: Int, modifier: Modifier = Modifier, onSaved: (String) -> Unit) {
+private fun DataScreen(
+    db: BaqalatiDatabase,
+    screen: String,
+    revision: Int,
+    lastNotifyPhone: String,
+    lastNotifyText: String,
+    onUpdateNotify: (String, String) -> Unit,
+    onRefreshRevision: () -> Unit,
+    modifier: Modifier = Modifier,
+    onSaved: (String) -> Unit
+) {
     val context = LocalContext.current
     val activity = context as? Activity
+    val settingsPrefs = remember { context.getSharedPreferences("baqalati_settings", Context.MODE_PRIVATE) }
+    fun rateFor(code: String): Double = when (code) {
+        "SAR" -> settingsPrefs.getString("exchange_SAR", "140")?.toDoubleOrNull() ?: 140.0
+        "USD" -> settingsPrefs.getString("exchange_USD", "530")?.toDoubleOrNull() ?: 530.0
+        else -> 1.0
+    }
+    fun currencyLabel(code: String): String = when (code) { "SAR" -> "ريال سعودي"; "USD" -> "دولار أمريكي"; else -> "ريال يمني" }
 
-    // Product form states (supports both Add and Edit)
+    // Product form states + tree category + extra units
     var editingProduct by remember(screen) { mutableStateOf<Product?>(null) }
     var name by remember(screen) { mutableStateOf("") }
     var sku by remember(screen) { mutableStateOf("") }
+    var category by remember(screen) { mutableStateOf("الحليبات والألبان") }
+    var customCategory by remember(screen) { mutableStateOf("") }
     var unit by remember(screen) { mutableStateOf("حبة") }
     var cost by remember(screen) { mutableStateOf("0") }
     var price by remember(screen) { mutableStateOf("0") }
     var qty by remember(screen) { mutableStateOf("0") }
     var minQty by remember(screen) { mutableStateOf("0") }
     var productManageSearch by remember(screen) { mutableStateOf("") }
+    var selectedCategoryFilter by remember(screen) { mutableStateOf("الكل") }
+
+    // Extra units builder states
+    var extraUnitName by remember(screen) { mutableStateOf("") }
+    var extraUnitFactor by remember(screen) { mutableStateOf("12") }
+    var extraUnitPrice by remember(screen) { mutableStateOf("0") }
+    var extraUnitBarcode by remember(screen) { mutableStateOf("") }
+    var draftExtraUnits by remember(screen) { mutableStateOf<List<ProductUnitDraft>>(emptyList()) }
 
     // Party & statement states
     var phone by remember(screen) { mutableStateOf("") }
@@ -635,25 +845,63 @@ private fun DataScreen(db: BaqalatiDatabase, screen: String, revision: Int, modi
     var statementParty by remember(screen) { mutableStateOf<Party?>(null) }
     BackHandler(enabled = statementParty != null) { statementParty = null }
 
-    // Multi-item invoice states
+    // Multi-item cashier invoice states + selected unit
     var selectedProduct by remember(screen) { mutableStateOf<Product?>(null) }
+    var selectedUnitName by remember(screen) { mutableStateOf("") }
+    var selectedUnitFactor by remember(screen) { mutableStateOf(1.0) }
     var invoiceQty by remember(screen) { mutableStateOf("1") }
     var invoicePrice by remember(screen) { mutableStateOf("") }
     var invoiceLines by remember(screen) { mutableStateOf<List<InvoiceDraftLine>>(emptyList()) }
     var paid by remember(screen) { mutableStateOf("0") }
+    var invoiceCurrency by remember(screen) { mutableStateOf(settingsPrefs.getString("default_cash_currency", "YER").orEmpty().ifBlank { "YER" }) }
+    fun changeInvoiceCurrency(nextCode: String) {
+        if (nextCode == invoiceCurrency) return
+        val oldRate = rateFor(invoiceCurrency)
+        val newRate = rateFor(nextCode)
+        val conversion = oldRate / newRate
+        invoicePrice = invoicePrice.toDoubleOrNull()?.times(conversion)?.toString().orEmpty()
+        paid = paid.toDoubleOrNull()?.times(conversion)?.toString().orEmpty()
+        invoiceLines = invoiceLines.map { it.copy(unitPrice = it.unitPrice * conversion) }
+        invoiceCurrency = nextCode
+    }
 
     // Cash & settlement states
     var cashAmount by remember(screen) { mutableStateOf("") }
+    var cashCurrency by remember(screen) { mutableStateOf(settingsPrefs.getString("default_cash_currency", "YER").orEmpty().ifBlank { "YER" }) }
+    var settlementCurrency by remember(screen) { mutableStateOf(settingsPrefs.getString("default_cash_currency", "YER").orEmpty().ifBlank { "YER" }) }
     var settlementAmount by remember(screen) { mutableStateOf("") }
     var settlementType by remember(screen) { mutableStateOf("CUSTOMER") }
-    var cashType by remember(screen) { mutableStateOf("OUT") }
+    var settlementSearch by remember(screen) { mutableStateOf("") }
+    var showSettlementSearch by remember(screen) { mutableStateOf(false) }
+    var cashType by remember(screen) { mutableStateOf("IN") }
+    var cashPartyMode by remember(screen) { mutableStateOf("CUSTOMER") }
+    var cashExternalEntity by remember(screen) { mutableStateOf("") }
     var note by remember(screen) { mutableStateOf("") }
+
+    // Business expenses states
+    var expenseTitle by remember(screen) { mutableStateOf("") }
+    var expenseCategory by remember(screen) { mutableStateOf("إيجار") }
+    var expenseAmount by remember(screen) { mutableStateOf("") }
+    var expenseParty by remember(screen) { mutableStateOf("") }
+    var expenseFromCash by remember(screen) { mutableStateOf(true) }
+    var expenseNote by remember(screen) { mutableStateOf("") }
+
     var error by remember(screen) { mutableStateOf("") }
     var successMessage by remember(screen) { mutableStateOf("") }
     var productSearch by remember(screen) { mutableStateOf("") }
-    var productPickerExpanded by remember(screen) { mutableStateOf(false) }
+    var productPickerExpanded by remember(screen) { mutableStateOf(true) }
 
     val products = remember(revision) { db.products() }
+    val categories = remember(revision) { db.categories() }
+
+    fun selectProductWithDefaultUnit(prod: Product, isSaleMode: Boolean) {
+        selectedProduct = prod
+        selectedUnitName = prod.unit
+        selectedUnitFactor = 1.0
+        invoicePrice = ((if (isSaleMode) prod.price else prod.cost) / rateFor(invoiceCurrency)).toString()
+        invoiceQty = "1"
+        error = ""
+    }
 
     val barcodeScanner = rememberLauncherForActivityResult(
         contract = ScanContract()
@@ -665,14 +913,24 @@ private fun DataScreen(db: BaqalatiDatabase, screen: String, revision: Int, modi
                 sku = scanned
                 error = ""
             } else {
-                val found = products.firstOrNull {
-                    it.sku.equals(scanned, ignoreCase = true)
+                val matchedProductAndUnit = products.firstNotNullOfOrNull { p ->
+                    if (p.sku.equals(scanned, ignoreCase = true)) {
+                        Triple(p, p.unit to 1.0, (if (screen == "sale") p.price else p.cost) / rateFor(invoiceCurrency))
+                    } else {
+                        val uMatch = p.extraUnits.firstOrNull { it.barcode.equals(scanned, ignoreCase = true) }
+                        if (uMatch != null) {
+                            Triple(p, uMatch.unitName to uMatch.factor, (if (screen == "sale") uMatch.price else p.cost * uMatch.factor) / rateFor(invoiceCurrency))
+                        } else null
+                    }
                 }
-                if (found == null) {
+                if (matchedProductAndUnit == null) {
                     error = "لا يوجد صنف مسجل بهذا الباركود: $scanned"
                 } else {
+                    val (found, unitInfo, unitPriceVal) = matchedProductAndUnit
                     selectedProduct = found
-                    invoicePrice = if (screen == "sale") found.price.toString() else found.cost.toString()
+                    selectedUnitName = unitInfo.first
+                    selectedUnitFactor = unitInfo.second
+                    invoicePrice = unitPriceVal.toString()
                     invoiceQty = "1"
                     productSearch = ""
                     productPickerExpanded = false
@@ -682,10 +940,22 @@ private fun DataScreen(db: BaqalatiDatabase, screen: String, revision: Int, modi
         }
     }
 
-    val visibleProducts = if (productSearch.isBlank()) products else products.filter {
-        it.name.contains(productSearch.trim(), ignoreCase = true) ||
-        it.sku.contains(productSearch.trim(), ignoreCase = true)
+    val categoryFilteredProducts = if (selectedCategoryFilter == "الكل") {
+        products
+    } else {
+        products.filter { it.category.equals(selectedCategoryFilter, ignoreCase = true) }
     }
+
+    val visibleProducts = if (productSearch.isBlank()) {
+        categoryFilteredProducts
+    } else {
+        categoryFilteredProducts.filter {
+            it.name.contains(productSearch.trim(), ignoreCase = true) ||
+            it.sku.contains(productSearch.trim(), ignoreCase = true) ||
+            it.category.contains(productSearch.trim(), ignoreCase = true)
+        }
+    }
+
     val customers = remember(revision) { db.parties("CUSTOMER") }
     val suppliers = remember(revision) { db.parties("SUPPLIER") }
     val isPurchase = screen == "purchase"
@@ -700,475 +970,885 @@ private fun DataScreen(db: BaqalatiDatabase, screen: String, revision: Int, modi
             modifier = modifier
         )
     } else {
-    Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
-        if (successMessage.isNotBlank()) Text(successMessage, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-        when (screen) {
-            "products" -> {
-                val isEditing = editingProduct != null
-                Text(
-                    if (isEditing) "تعديل بيانات الصنف: ${editingProduct?.name}" else "إضافة صنف جديد",
-                    fontWeight = FontWeight.Bold,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = if (isEditing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                )
-                Field("اسم الصنف *", name, { name = it })
-                Field("الباركود / الرمز", sku, { sku = it })
-                Button(onClick = {
-                    activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                    barcodeScanner.launch(portraitScanOptions("وجّه الكاميرا نحو باركود الصنف"))
-                }, modifier = Modifier.fillMaxWidth()) { Text("مسح باركود بالكاميرا") }
-                Field("الوحدة", unit, { unit = it })
-                Field("تكلفة الوحدة", cost, { cost = it })
-                Field("سعر البيع", price, { price = it })
-                Field(if (isEditing) "الكمية الحالية في المخزون" else "رصيد افتتاحي", qty, { qty = it })
-                Field("حد التنبيه", minQty, { minQty = it })
+        Column(
+            modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+            if (successMessage.isNotBlank()) Text(successMessage, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
 
-                Button(onClick = {
-                    runCatching {
-                        require(name.isNotBlank()) { "أدخل اسم الصنف" }
-                        val parsedCost = cost.toDoubleOrNull() ?: error("تكلفة الوحدة غير صحيحة")
-                        val parsedPrice = price.toDoubleOrNull() ?: error("سعر البيع غير صحيح")
-                        val parsedQty = qty.toDoubleOrNull() ?: error("الكمية غير صحيحة")
-                        val parsedMinQty = minQty.toDoubleOrNull() ?: error("حد التنبيه غير صحيح")
-
-                        val currentEdit = editingProduct
-                        if (currentEdit != null) {
-                            db.updateProduct(
-                                id = currentEdit.id,
-                                name = name,
-                                sku = sku,
-                                unit = unit,
-                                cost = parsedCost,
-                                price = parsedPrice,
-                                qty = parsedQty,
-                                minQty = parsedMinQty
-                            )
-                        } else {
-                            db.addProduct(
-                                name = name,
-                                sku = sku,
-                                unit = unit,
-                                cost = parsedCost,
-                                price = parsedPrice,
-                                openingQty = parsedQty,
-                                minQty = parsedMinQty
-                            )
-                        }
-                        isEditing
-                    }.onSuccess { wasEditing ->
-                        error = ""
-                        successMessage = if (wasEditing) "تم تعديل بيانات الصنف بنجاح." else "تم حفظ الصنف بنجاح. يمكنك إضافة صنف آخر."
-                        editingProduct = null
-                        name = ""; sku = ""; cost = "0"; price = "0"
-                        qty = "0"; minQty = "0"; unit = "حبة"
-                        onSaved(if (wasEditing) "تم تعديل الصنف" else "تم حفظ الصنف")
-                    }.onFailure {
-                        error = it.message ?: "تعذر حفظ بيانات الصنف"
-                    }
-                }, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (isEditing) "حفظ التعديلات" else "حفظ الصنف")
-                }
-
-                if (isEditing) {
-                    OutlinedButton(
-                        onClick = {
-                            editingProduct = null
-                            name = ""; sku = ""; cost = "0"; price = "0"
-                            qty = "0"; minQty = "0"; unit = "حبة"
-                            error = ""
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("إلغاء التعديل")
-                    }
-                }
-
-                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
-                Text("الأصناف المسجلة (${products.size})", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                Field("بحث في الأصناف بالاسم أو الباركود", productManageSearch, { productManageSearch = it })
-
-                val filteredManageProducts = if (productManageSearch.isBlank()) products else products.filter {
-                    it.name.contains(productManageSearch.trim(), ignoreCase = true) ||
-                    it.sku.contains(productManageSearch.trim(), ignoreCase = true)
-                }
-
-                filteredManageProducts.forEach { item ->
-                    ProductRow(
-                        p = item,
-                        isSelectedForEdit = editingProduct?.id == item.id,
-                        onEdit = {
-                            editingProduct = item
-                            name = item.name
-                            sku = item.sku
-                            unit = item.unit
-                            cost = qtyText(item.cost)
-                            price = qtyText(item.price)
-                            qty = qtyText(item.qty)
-                            minQty = qtyText(item.minQty)
-                            error = ""
-                            successMessage = "جاري تعديل: ${item.name} — عدّل الحقول أعلاه ثم اضغط حفظ التعديلات"
-                        }
+            when (screen) {
+                "products" -> {
+                    val isEditing = editingProduct != null
+                    Text(
+                        if (isEditing) "تعديل بيانات الصنف: ${editingProduct?.name}" else "إضافة صنف جديد",
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = if (isEditing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                     )
-                }
-            }
-            "customers", "suppliers" -> {
-                val type = if(screen=="customers") "CUSTOMER" else "SUPPLIER"
-                val isCustomerScreen = type == "CUSTOMER"
-                Text(if(isCustomerScreen) "إضافة عميل" else "إضافة مورد",
-                    fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
-                Field("الاسم *",name,{name=it})
-                Field("رقم الهاتف",phone,{phone=it})
-                Button(onClick = {
-                    runCatching { db.addParty(name,phone,type) }
-                        .onSuccess {
-                            name = ""
-                            phone = ""
-                            onSaved("تم حفظ الحساب")
-                        }
-                        .onFailure { error=it.message ?: "تعذر الحفظ" }
-                }, modifier = Modifier.fillMaxWidth()) { Text("حفظ الحساب") }
 
-                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
-                val list = if(isCustomerScreen) customers else suppliers
-
-                if (isCustomerScreen) {
-                    Text("بحث عن حساب عميل", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                    Field("ابحث باسم العميل أو رقم هاتفه لعرض حسابه", partySearchQuery, { partySearchQuery = it })
-                    val query = partySearchQuery.trim()
-                    val visibleCustomers = if (query.isBlank()) list else list.filter {
-                        it.name.contains(query, ignoreCase = true) ||
-                        it.phone.contains(query, ignoreCase = true)
-                    }
-                    Text("العملاء (${visibleCustomers.size})", fontWeight = FontWeight.Bold)
-                    if (visibleCustomers.isEmpty()) {
-                        Text(
-                            if (query.isBlank()) "لا توجد حسابات عملاء مسجلة بعد" else "لا يوجد عميل مطابق لـ \"$query\"",
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    } else {
-                        visibleCustomers.forEach { party ->
-                            Card(
-                                Modifier.fillMaxWidth().clickable {
-                                    statementParty = party
+                    Text("شجرة التصنيفات (اختر القسم):", fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        categories.forEach { catName ->
+                            FilterChip(
+                                selected = category == catName && customCategory.isBlank(),
+                                onClick = {
+                                    category = catName
+                                    customCategory = ""
                                 },
-                                colors = CardDefaults.cardColors(
-                                    containerColor = if (statementParty?.id == party.id)
-                                        MaterialTheme.colorScheme.primaryContainer
-                                    else MaterialTheme.colorScheme.surfaceVariant
-                                )
-                            ) {
-                                Column(Modifier.padding(12.dp)) {
-                                    Text(party.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                                    if (party.phone.isNotBlank()) Text("الهاتف: ${party.phone}")
-                                    Text("الرصيد المستحق: ${money(party.balance)}", fontWeight = FontWeight.Bold)
-                                    Text("اضغط لعرض كشف الحساب التفصيلي", style = MaterialTheme.typography.bodySmall)
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    Text("الموردون (${list.size})", fontWeight = FontWeight.Bold)
-                    Field("بحث في الموردين", partySearchQuery, { partySearchQuery = it })
-                    val visibleSuppliers = if (partySearchQuery.isBlank()) list else list.filter {
-                        it.name.contains(partySearchQuery.trim(), ignoreCase = true) ||
-                        it.phone.contains(partySearchQuery.trim(), ignoreCase = true)
-                    }
-                    visibleSuppliers.forEach { party ->
-                        Card(
-                            Modifier.fillMaxWidth().clickable {
-                                statementParty = party
-                            },
-                            colors = CardDefaults.cardColors(
-                                containerColor = if(statementParty?.id == party.id)
-                                    MaterialTheme.colorScheme.primaryContainer
-                                else MaterialTheme.colorScheme.surfaceVariant
+                                label = { Text(catName) }
                             )
-                        ) {
-                            Column(Modifier.padding(12.dp)) {
-                                Text(party.name,fontWeight=FontWeight.Bold)
-                                Text("${party.phone} | الرصيد: ${money(party.balance)}")
-                                Text("اضغط لعرض كشف الحساب", style=MaterialTheme.typography.bodySmall)
-                            }
                         }
                     }
-                }
-            }
-            "sale", "purchase" -> {
-                Text(if(isSale) "فاتورة بيع جديدة" else "فاتورة شراء جديدة", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
-                Text("1. اختيار وإضافة الأصناف للفاتورة", fontWeight = FontWeight.Bold)
-                Button(onClick = { productPickerExpanded = !productPickerExpanded }, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (productPickerExpanded) "إغلاق قائمة الأصناف" else "اختيار صنف من القائمة")
-                }
-                Field("ابحث باسم الصنف أو الباركود", productSearch, {
-                    productSearch = it
-                    productPickerExpanded = it.isNotBlank()
-                })
-                Button(onClick = {
-                    activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                    barcodeScanner.launch(portraitScanOptions("امسح باركود الصنف لاختياره"))
-                }, modifier = Modifier.fillMaxWidth()) { Text("مسح الباركود واختيار الصنف") }
+                    Field("تصنيف مخصص جديد (اختياري)", customCategory, { customCategory = it })
 
-                if (productPickerExpanded || productSearch.isNotBlank()) {
-                    if (visibleProducts.isEmpty()) {
-                        Text(
-                            if (products.isEmpty()) "لا توجد أصناف محفوظة. أضف صنفاً أولاً من شاشة الأصناف والمخزون."
-                            else "لا يوجد صنف يطابق هذا البحث.",
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
+                    Field("اسم الصنف *", name, { name = it })
+                    Field("الباركود / الرمز", sku, { sku = it })
+                    Button(onClick = {
+                        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                        barcodeScanner.launch(portraitScanOptions("وجّه الكاميرا نحو باركود الصنف"))
+                    }, modifier = Modifier.fillMaxWidth()) { Text("مسح باركود بالكاميرا") }
 
-                    visibleProducts.forEach { p ->
-                        Card(
-                            Modifier.fillMaxWidth().clickable {
-                                selectedProduct = p
-                                invoicePrice = if (isSale) p.price.toString() else p.cost.toString()
-                                invoiceQty = "1"
-                                productSearch = ""
-                                productPickerExpanded = false
-                                error = ""
-                            },
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (selectedProduct?.id == p.id)
-                                    MaterialTheme.colorScheme.primaryContainer
-                                else MaterialTheme.colorScheme.surfaceVariant
-                            )
-                        ) {
-                            Column(Modifier.padding(10.dp)) {
-                                Text(p.name, fontWeight = FontWeight.Bold)
-                                Text("الباركود: ${p.sku.ifBlank { "غير محدد" }}")
-                                Text("المتاح: ${qtyText(p.qty)} ${p.unit} | ${if(isSale) "سعر البيع" else "التكلفة"}: ${money(if(isSale) p.price else p.cost)}")
-                            }
-                        }
-                    }
-                }
+                    Field("الوحدة الأساسية (مثال: حبة / كيس / علبة)", unit, { unit = it })
+                    Field("تكلفة الوحدة الأساسية", cost, { cost = it })
+                    Field("سعر بيع الوحدة الأساسية", price, { price = it })
+                    Field(if (isEditing) "الكمية الحالية في المخزون (بالوحدة الأساسية)" else "رصيد افتتاحي (بالوحدة الأساسية)", qty, { qty = it })
+                    Field("حد التنبيه", minQty, { minQty = it })
 
-                selectedProduct?.let { prod ->
+                    // Multi-unit card
                     Card(
                         modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
                     ) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("الصنف المحدد للإضافة: ${prod.name}", fontWeight = FontWeight.Bold)
-                            Field("الكمية", invoiceQty, { invoiceQty = it })
-                            Field("سعر الوحدة", invoicePrice, { invoicePrice = it })
-                            Button(
+                            Text("وحدات إضافية للصنف (مثل: شدة، كرتون، درزن)", fontWeight = FontWeight.Bold)
+                            Field("اسم الوحدة الإضافية", extraUnitName, { extraUnitName = it })
+                            Field("معامل التحويل (كم وحدة أساسية داخلها؟)", extraUnitFactor, { extraUnitFactor = it })
+                            Field("سعر بيع هذه الوحدة", extraUnitPrice, { extraUnitPrice = it })
+                            Field("باركود هذه الوحدة (اختياري)", extraUnitBarcode, { extraUnitBarcode = it })
+                            OutlinedButton(
                                 onClick = {
-                                    val q = invoiceQty.toDoubleOrNull() ?: 0.0
-                                    val pr = invoicePrice.toDoubleOrNull() ?: -1.0
-                                    if (q <= 0 || pr < 0) {
-                                        error = "أدخل كمية وسعراً صحيحين للصنف"
+                                    val uName = extraUnitName.trim()
+                                    val fac = extraUnitFactor.toDoubleOrNull() ?: 0.0
+                                    val pr = extraUnitPrice.toDoubleOrNull() ?: -1.0
+                                    if (uName.isBlank() || fac <= 0 || pr < 0) {
+                                        error = "أدخل اسم الوحدة ومعاملاً أكبر من صفر وسعراً صحيحاً"
                                     } else {
-                                        val alreadyInCartQty = invoiceLines.filter { it.productId == prod.id }.sumOf { it.qty }
-                                        if (isSale && prod.qty + 0.000001 < alreadyInCartQty + q) {
-                                            error = "الكمية المطلوبة من (${prod.name}) تتجاوز المتاح (${qtyText(prod.qty)})"
-                                        } else {
-                                            val updated = invoiceLines.toMutableList()
-                                            val idx = updated.indexOfFirst { it.productId == prod.id && kotlin.math.abs(it.unitPrice - pr) < 0.0001 }
-                                            if (idx >= 0) {
-                                                val old = updated[idx]
-                                                updated[idx] = old.copy(qty = old.qty + q)
-                                            } else {
-                                                updated.add(
-                                                    InvoiceDraftLine(
-                                                        productId = prod.id,
-                                                        productName = prod.name,
-                                                        unit = prod.unit,
-                                                        qty = q,
-                                                        unitPrice = pr
-                                                    )
-                                                )
-                                            }
-                                            invoiceLines = updated
-                                            selectedProduct = null
-                                            invoiceQty = "1"
-                                            invoicePrice = ""
-                                            error = ""
-                                        }
+                                        draftExtraUnits = draftExtraUnits + ProductUnitDraft(
+                                            unitName = uName,
+                                            factor = fac,
+                                            price = pr,
+                                            barcode = extraUnitBarcode.trim()
+                                        )
+                                        extraUnitName = ""
+                                        extraUnitFactor = "12"
+                                        extraUnitPrice = "0"
+                                        extraUnitBarcode = ""
+                                        error = ""
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text("+ إضافة الصنف إلى الفاتورة")
+                                Text("+ إضافة وحدة للصنف")
+                            }
+
+                            draftExtraUnits.forEachIndexed { idx, u ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "${u.unitName} (×${qtyText(u.factor)}) — سعر: ${money(u.price)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(onClick = {
+                                        draftExtraUnits = draftExtraUnits.toMutableList().also { it.removeAt(idx) }
+                                    }) {
+                                        Text("حذف", color = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Button(onClick = {
+                        runCatching {
+                            require(name.isNotBlank()) { "أدخل اسم الصنف" }
+                            val parsedCost = cost.toDoubleOrNull() ?: error("تكلفة الوحدة غير صحيحة")
+                            val parsedPrice = price.toDoubleOrNull() ?: error("سعر البيع غير صحيح")
+                            val parsedQty = qty.toDoubleOrNull() ?: error("الكمية غير صحيحة")
+                            val parsedMinQty = minQty.toDoubleOrNull() ?: error("حد التنبيه غير صحيح")
+                            val finalCat = customCategory.trim().ifBlank { category.trim().ifBlank { "عام" } }
+
+                            val currentEdit = editingProduct
+                            val savedName = name.trim()
+                            if (currentEdit != null) {
+                                db.updateProduct(
+                                    id = currentEdit.id,
+                                    name = savedName,
+                                    sku = sku,
+                                    unit = unit,
+                                    cost = parsedCost,
+                                    price = parsedPrice,
+                                    qty = parsedQty,
+                                    minQty = parsedMinQty,
+                                    category = finalCat,
+                                    extraUnits = draftExtraUnits
+                                )
+                            } else {
+                                db.addProduct(
+                                    name = savedName,
+                                    sku = sku,
+                                    unit = unit,
+                                    cost = parsedCost,
+                                    price = parsedPrice,
+                                    openingQty = parsedQty,
+                                    minQty = parsedMinQty,
+                                    category = finalCat,
+                                    extraUnits = draftExtraUnits
+                                )
+                            }
+                            Pair(isEditing, savedName)
+                        }.onSuccess { (wasEditing, savedName) ->
+                            error = ""
+                            successMessage = if (wasEditing) "تم تعديل الصنف: $savedName" else "تم حفظ الصنف: $savedName"
+                            editingProduct = null
+                            name = ""; sku = ""; cost = "0"; price = "0"
+                            qty = "0"; minQty = "0"; unit = "حبة"; customCategory = ""
+                            draftExtraUnits = emptyList()
+                            onSaved(if (wasEditing) "تم تعديل الصنف: $savedName" else "تم إضافة صنف جديد: $savedName")
+                        }.onFailure {
+                            error = it.message ?: "تعذر حفظ بيانات الصنف"
+                        }
+                    }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (isEditing) "حفظ التعديلات" else "حفظ الصنف")
+                    }
+
+                    if (isEditing) {
+                        OutlinedButton(
+                            onClick = {
+                                editingProduct = null
+                                name = ""; sku = ""; cost = "0"; price = "0"
+                                qty = "0"; minQty = "0"; unit = "حبة"; customCategory = ""
+                                draftExtraUnits = emptyList()
+                                error = ""
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("إلغاء التعديل")
+                        }
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                    Text("شجرة الأصناف المسجلة (${products.size})", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf("الكل").plus(categories).distinct().forEach { filterCat ->
+                            FilterChip(
+                                selected = selectedCategoryFilter == filterCat,
+                                onClick = { selectedCategoryFilter = filterCat },
+                                label = { Text(filterCat) }
+                            )
+                        }
+                    }
+
+                    Field("بحث في الأصناف بالاسم أو الباركود", productManageSearch, { productManageSearch = it })
+
+                    val filteredManageProducts = categoryFilteredProducts.filter {
+                        productManageSearch.isBlank() ||
+                        it.name.contains(productManageSearch.trim(), ignoreCase = true) ||
+                        it.sku.contains(productManageSearch.trim(), ignoreCase = true) ||
+                        it.category.contains(productManageSearch.trim(), ignoreCase = true)
+                    }
+
+                    filteredManageProducts.forEach { item ->
+                        ProductRow(
+                            p = item,
+                            isSelectedForEdit = editingProduct?.id == item.id,
+                            onEdit = {
+                                editingProduct = item
+                                name = item.name
+                                sku = item.sku
+                                category = item.category
+                                customCategory = ""
+                                unit = item.unit
+                                cost = qtyText(item.cost)
+                                price = qtyText(item.price)
+                                qty = qtyText(item.qty)
+                                minQty = qtyText(item.minQty)
+                                draftExtraUnits = item.extraUnits.map {
+                                    ProductUnitDraft(it.unitName, it.factor, it.price, it.barcode)
+                                }
+                                error = ""
+                                successMessage = "جاري تعديل: ${item.name}"
+                            }
+                        )
+                    }
+                }
+
+                "customers", "suppliers" -> {
+                    val type = if (screen == "customers") "CUSTOMER" else "SUPPLIER"
+                    val isCustomerScreen = type == "CUSTOMER"
+                    Text(
+                        if (isCustomerScreen) "إضافة عميل" else "إضافة مورد",
+                        fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge
+                    )
+                    Field("الاسم *", name, { name = it })
+                    Field("رقم الهاتف", phone, { phone = it })
+                    Button(onClick = {
+                        runCatching {
+                            val savedName = name.trim()
+                            db.addParty(savedName, phone, type)
+                            savedName
+                        }.onSuccess { savedName ->
+                            name = ""
+                            phone = ""
+                            error = ""
+                            val msg = if (isCustomerScreen) "تم تسجيل العميل: $savedName" else "تم تسجيل المورد: $savedName"
+                            successMessage = msg
+                            onSaved(msg)
+                        }.onFailure { error = it.message ?: "تعذر الحفظ" }
+                    }, modifier = Modifier.fillMaxWidth()) { Text("حفظ الحساب") }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                    val list = if (isCustomerScreen) customers else suppliers
+
+                    Text(if (isCustomerScreen) "العملاء (${list.size})" else "الموردون (${list.size})", fontWeight = FontWeight.Bold)
+                    Field("بحث بالاسم أو الهاتف", partySearchQuery, { partySearchQuery = it })
+                    val query = partySearchQuery.trim()
+                    val visibleList = if (query.isBlank()) list else list.filter {
+                        it.name.contains(query, ignoreCase = true) ||
+                        it.phone.contains(query, ignoreCase = true)
+                    }
+                    visibleList.forEach { party ->
+                        Card(
+                            Modifier.fillMaxWidth().clickable { statementParty = party },
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                        ) {
+                            Column(Modifier.padding(12.dp)) {
+                                Text(party.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                                if (party.phone.isNotBlank()) Text("الهاتف: ${party.phone}")
+                                Text("الرصيد المستحق: ${money(party.balance)}", fontWeight = FontWeight.Bold)
+                                Text("اضغط لعرض كشف الحساب التفصيلي", style = MaterialTheme.typography.bodySmall)
                             }
                         }
                     }
                 }
 
-                if (invoiceLines.isNotEmpty()) {
-                    Text("الأصناف المضافة في الفاتورة (${invoiceLines.size})", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                    invoiceLines.forEachIndexed { index, line ->
+                "sale", "purchase" -> {
+                    Text(
+                        if (isSale) "فاتورة بيع جديدة (كاشير شجرة الأصناف والوحدات)" else "فاتورة شراء جديدة",
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleLarge
+                    )
+                    Text("عملة الفاتورة", fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("YER" to "يمني", "SAR" to "سعودي", "USD" to "دولار").forEach { (code, label) ->
+                            FilterChip(selected = invoiceCurrency == code, onClick = { changeInvoiceCurrency(code) }, label = { Text(label) })
+                        }
+                    }
+                    Text("سعر الصرف: 1 ${currencyLabel(invoiceCurrency)} = ${money(rateFor(invoiceCurrency))} ريال يمني", style = MaterialTheme.typography.bodySmall)
+                    Text("1. شجرة الأصناف والبحث السريع", fontWeight = FontWeight.Bold)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf("الكل").plus(categories).distinct().forEach { catName ->
+                            FilterChip(
+                                selected = selectedCategoryFilter == catName,
+                                onClick = {
+                                    selectedCategoryFilter = catName
+                                    productPickerExpanded = true
+                                },
+                                label = { Text(catName) }
+                            )
+                        }
+                    }
+
+                    Field("ابحث باسم الصنف أو الباركود", productSearch, {
+                        productSearch = it
+                        productPickerExpanded = true
+                    })
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(onClick = { productPickerExpanded = !productPickerExpanded }, modifier = Modifier.weight(1f)) {
+                            Text(if (productPickerExpanded) "إخفاء شبكة الأصناف" else "إظهار شبكة الأصناف")
+                        }
+                        OutlinedButton(onClick = {
+                            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                            barcodeScanner.launch(portraitScanOptions("امسح باركود الصنف لاختياره"))
+                        }, modifier = Modifier.weight(1f)) { Text("مسح باركود") }
+                    }
+
+                    if (productPickerExpanded) {
+                        if (visibleProducts.isEmpty()) {
+                            Text("لا توجد أصناف مطابقة للتصنيف أو البحث الحالي", style = MaterialTheme.typography.bodySmall)
+                        }
+                        visibleProducts.chunked(2).forEach { pair ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                pair.forEach { p ->
+                                    val isChosen = selectedProduct?.id == p.id
+                                    Card(
+                                        modifier = Modifier.weight(1f).clickable {
+                                            selectProductWithDefaultUnit(p, isSale)
+                                        },
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = CardDefaults.cardColors(
+                                            containerColor = if (isChosen)
+                                                MaterialTheme.colorScheme.primaryContainer
+                                            else MaterialTheme.colorScheme.surfaceContainerLow
+                                        )
+                                    ) {
+                                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Text(p.category, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                            Text(p.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+                                            Text("المتاح: ${qtyText(p.qty)} ${p.unit}", style = MaterialTheme.typography.bodySmall)
+                                            Text(
+                                                "${if (isSale) "بيع" else "تكلفة"}: ${money(if (isSale) p.price else p.cost)}",
+                                                fontWeight = FontWeight.Bold,
+                                                style = MaterialTheme.typography.bodySmall
+                                            )
+                                        }
+                                    }
+                                }
+                                if (pair.size == 1) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+
+                    selectedProduct?.let { prod ->
+                        val availableUnits = buildList {
+                            add(Triple(prod.unit, 1.0, (if (isSale) prod.price else prod.cost) / rateFor(invoiceCurrency)))
+                            prod.extraUnits.forEach { eu ->
+                                add(Triple(eu.unitName, eu.factor, (if (isSale) eu.price else prod.cost * eu.factor) / rateFor(invoiceCurrency)))
+                            }
+                        }
+
                         Card(
                             modifier = Modifier.fillMaxWidth(),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("الصنف المحدد: ${prod.name} (${prod.category})", fontWeight = FontWeight.Bold)
+                                Text("اختر الوحدة:", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    availableUnits.forEach { (uName, uFactor, uPrice) ->
+                                        FilterChip(
+                                            selected = selectedUnitName == uName,
+                                            onClick = {
+                                                selectedUnitName = uName
+                                                selectedUnitFactor = uFactor
+                                                invoicePrice = uPrice.toString()
+                                            },
+                                            label = { Text("$uName (×${qtyText(uFactor)})") }
+                                        )
+                                    }
+                                }
+
+                                Field("الكمية (${selectedUnitName.ifBlank { prod.unit }})", invoiceQty, { invoiceQty = it })
+                                Field("سعر الوحدة", invoicePrice, { invoicePrice = it })
+                                Button(
+                                    onClick = {
+                                        val q = invoiceQty.toDoubleOrNull() ?: 0.0
+                                        val pr = invoicePrice.toDoubleOrNull() ?: -1.0
+                                        val activeFactor = if (selectedUnitFactor > 0) selectedUnitFactor else 1.0
+                                        val activeUnit = selectedUnitName.ifBlank { prod.unit }
+                                        val unitCostThreshold = prod.cost * activeFactor
+
+                                        if (q <= 0 || pr < 0) {
+                                            error = "أدخل كمية وسعراً صحيحين للصنف"
+                                        } else if (isSale && (pr * rateFor(invoiceCurrency)) + 0.000001 < unitCostThreshold) {
+                                            error = "مرفوض: لا يمكن بيع (${prod.name} - $activeUnit) بسعر (${money(pr)}) أقل من سعر التكلفة (${money(unitCostThreshold / rateFor(invoiceCurrency))})"
+                                        } else {
+                                            val alreadyInCartBaseQty = invoiceLines
+                                                .filter { it.productId == prod.id }
+                                                .sumOf { it.qty * it.unitFactor }
+                                            if (isSale && prod.qty + 0.000001 < alreadyInCartBaseQty + (q * activeFactor)) {
+                                                error = "الكمية المطلوبة من (${prod.name}) تتجاوز المتاح (${qtyText(prod.qty)} ${prod.unit})"
+                                            } else {
+                                                val updated = invoiceLines.toMutableList()
+                                                val idx = updated.indexOfFirst {
+                                                    it.productId == prod.id &&
+                                                    it.unit == activeUnit &&
+                                                    kotlin.math.abs(it.unitPrice - pr) < 0.0001
+                                                }
+                                                if (idx >= 0) {
+                                                    val old = updated[idx]
+                                                    updated[idx] = old.copy(qty = old.qty + q)
+                                                } else {
+                                                    updated.add(
+                                                        InvoiceDraftLine(
+                                                            productId = prod.id,
+                                                            productName = prod.name,
+                                                            unit = activeUnit,
+                                                            qty = q,
+                                                            unitPrice = pr,
+                                                            unitFactor = activeFactor
+                                                        )
+                                                    )
+                                                }
+                                                invoiceLines = updated
+                                                selectedProduct = null
+                                                invoiceQty = "1"
+                                                invoicePrice = ""
+                                                error = ""
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("+ إضافة الصنف إلى الفاتورة")
+                                }
+                            }
+                        }
+                    }
+
+                    if (invoiceLines.isNotEmpty()) {
+                        Text("الأصناف المضافة في الفاتورة (${invoiceLines.size})", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                        invoiceLines.forEachIndexed { index, line ->
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
                             ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("${index + 1}. ${line.productName}", fontWeight = FontWeight.Bold)
-                                    Text("الكمية: ${qtyText(line.qty)} × ${money(line.unitPrice)} = ${money(line.qty * line.unitPrice)}")
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("${index + 1}. ${line.productName} [${line.unit}]", fontWeight = FontWeight.Bold)
+                                        Text("الكمية: ${qtyText(line.qty)} × ${money(line.unitPrice)} = ${money(line.qty * line.unitPrice)}")
+                                    }
+                                    TextButton(onClick = {
+                                        invoiceLines = invoiceLines.toMutableList().also { it.removeAt(index) }
+                                    }) {
+                                        Text("حذف", color = MaterialTheme.colorScheme.error)
+                                    }
                                 }
-                                TextButton(onClick = {
-                                    invoiceLines = invoiceLines.toMutableList().also { it.removeAt(index) }
-                                }) {
-                                    Text("حذف", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+
+                    Text("2. اختر ${if (isSale) "العميل" else "المورد"} (اختياري)", fontWeight = FontWeight.Bold)
+                    partyList.forEach { party ->
+                        TextButton(onClick = { selectedParty = party }) {
+                            Text((if (selectedParty?.id == party.id) "✓ " else "") + party.name + " — رصيد " + money(party.balance))
+                        }
+                    }
+                    TextButton(onClick = { selectedParty = null }) {
+                        Text(if (selectedParty == null) "✓ بدون حساب / نقدي" else "بدون حساب / نقدي")
+                    }
+
+                    Text("3. الدفع والترحيل", fontWeight = FontWeight.Bold)
+                    Field("المدفوع الآن", paid, { paid = it })
+
+                    val effectiveLines = remember(invoiceLines, selectedProduct, invoiceQty, invoicePrice, selectedUnitName, selectedUnitFactor) {
+                        val pendingLine = selectedProduct?.let { product ->
+                            val q = invoiceQty.toDoubleOrNull() ?: 0.0
+                            val pr = invoicePrice.toDoubleOrNull() ?: 0.0
+                            val fac = if (selectedUnitFactor > 0) selectedUnitFactor else 1.0
+                            val uName = selectedUnitName.ifBlank { product.unit }
+                            if (q > 0 && pr >= 0) InvoiceDraftLine(product.id, product.name, uName, q, pr, fac) else null
+                        }
+                        if (pendingLine == null) invoiceLines else invoiceLines + pendingLine
+                    }
+
+                    val total = effectiveLines.sumOf { it.qty * it.unitPrice }
+                    Text(
+                        "الإجمالي الكلي: ${money(total)}   |   المتبقي: ${money((total - (paid.toDoubleOrNull() ?: 0.0)).coerceAtLeast(0.0))}",
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    Button(onClick = {
+                        runCatching {
+                            val linesToSave = if (invoiceLines.isNotEmpty()) {
+                                if (selectedProduct != null) {
+                                    val q = invoiceQty.toDoubleOrNull() ?: 0.0
+                                    val pr = invoicePrice.toDoubleOrNull() ?: 0.0
+                                    val fac = if (selectedUnitFactor > 0) selectedUnitFactor else 1.0
+                                    val uName = selectedUnitName.ifBlank { selectedProduct!!.unit }
+                                    if (q > 0 && pr >= 0) {
+                                        invoiceLines + InvoiceDraftLine(selectedProduct!!.id, selectedProduct!!.name, uName, q, pr, fac)
+                                    } else invoiceLines
+                                } else invoiceLines
+                            } else {
+                                val p = selectedProduct ?: error("أضف صنفاً واحداً على الأقل للفاتورة")
+                                val q = invoiceQty.toDoubleOrNull() ?: error("الكمية غير صحيحة")
+                                val pr = invoicePrice.toDoubleOrNull() ?: error("السعر غير صحيح")
+                                val fac = if (selectedUnitFactor > 0) selectedUnitFactor else 1.0
+                                val uName = selectedUnitName.ifBlank { p.unit }
+                                listOf(InvoiceDraftLine(p.id, p.name, uName, q, pr, fac))
+                            }
+
+                            if (isSale) {
+                                linesToSave.forEach { draftLine ->
+                                    val prod = products.firstOrNull { it.id == draftLine.productId }
+                                    val unitCost = (prod?.cost ?: 0.0) * draftLine.unitFactor
+                                    if ((draftLine.unitPrice * rateFor(invoiceCurrency)) + 0.000001 < unitCost) {
+                                        error("مرفوض: لا يمكن بيع (${draftLine.productName} - ${draftLine.unit}) بسعر (${money(draftLine.unitPrice)}) أقل من سعر التكلفة (${money(unitCost / rateFor(invoiceCurrency))} ${invoiceCurrency})")
+                                    }
                                 }
+                            }
+                            val paidAmt = paid.toDoubleOrNull() ?: error("المبلغ المدفوع غير صحيح")
+                            val invTotal = linesToSave.sumOf { it.qty * it.unitPrice }
+                            val number = db.createMultiItemInvoice(
+                                type = if (isSale) "SALE" else "PURCHASE",
+                                partyId = selectedParty?.id,
+                                lines = linesToSave,
+                                paid = paidAmt,
+                                currencyCode = invoiceCurrency,
+                                exchangeRate = rateFor(invoiceCurrency)
+                            )
+                            Triple(number, linesToSave, Pair(paidAmt, invTotal))
+                        }.onSuccess { (number, savedLines, amounts) ->
+                            val (paidAmt, invTotal) = amounts
+                            val prefs = context.getSharedPreferences("baqalati_settings", Context.MODE_PRIVATE)
+                            val partyName = selectedParty?.name ?: "نقدي"
+                            val custPhone = selectedParty?.phone.orEmpty()
+                            val remAmt = (invTotal - paidAmt).coerceAtLeast(0.0)
+                            val itemsBrief = savedLines.joinToString("، ") { "${it.productName} (${it.unit} × ${qtyText(it.qty)})" }
+                            val notifyMsg = if (isSale) {
+                                "فاتورة بيع رقم $number\nالعميل: $partyName\nالأصناف: $itemsBrief\nالإجمالي: ${money(invTotal)} $invoiceCurrency\nالمدفوع: ${money(paidAmt)}\nالمتبقي: ${money(remAmt)}"
+                            } else {
+                                "فاتورة شراء رقم $number\nالمورد: $partyName\nالأصناف: $itemsBrief\nالإجمالي: ${money(invTotal)} $invoiceCurrency\nالمدفوع: ${money(paidAmt)}\nالمتبقي: ${money(remAmt)}"
+                            }
+                            if (custPhone.isNotBlank()) {
+                                onUpdateNotify(custPhone, notifyMsg)
+                            }
+                            invoiceLines = emptyList()
+                            selectedProduct = null
+                            val opMsg = if (isSale) {
+                                "فاتورة بيع ($number) للعميل: $partyName بقيمة ${money(invTotal)} $invoiceCurrency"
+                            } else {
+                                "فاتورة شراء ($number) من المورد: $partyName بقيمة ${money(invTotal)} $invoiceCurrency"
+                            }
+                            onSaved(opMsg)
+                            runCatching {
+                                printMultiItemInvoiceReceipt(
+                                    context = context,
+                                    number = number,
+                                    type = if (isSale) "SALE" else "PURCHASE",
+                                    party = partyName,
+                                    lines = savedLines,
+                                    paid = paidAmt,
+                                    prefs = prefs,
+                                    currencyCode = invoiceCurrency
+                                )
+                            }.onFailure {
+                                Toast.makeText(context, "تم ترحيل الفاتورة لكن تعذرت الطباعة: ${it.message}", Toast.LENGTH_LONG).show()
+                            }
+                        }.onFailure { error = it.message ?: "تعذر إنشاء الفاتورة" }
+                    }, modifier = Modifier.fillMaxWidth()) { Text("حفظ وترحيل وطباعة الفاتورة") }
+                }
+
+                "sales", "purchases" -> {
+                    val list = remember(revision, screen) { db.invoices(if (screen == "sales") "SALE" else "PURCHASE") }
+                    Text("آخر الفواتير (${list.size})", fontWeight = FontWeight.Bold)
+                    list.forEach { inv ->
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(12.dp)) {
+                                Text(inv.number, fontWeight = FontWeight.Bold)
+                                Text(inv.product)
+                                Text("${inv.party.ifBlank { "بدون حساب" }} | ${inv.date}")
+                                Text("الإجمالي ${money(inv.total)} ${inv.currencyCode} — المدفوع ${money(inv.paid)} — المتبقي ${money(inv.total - inv.paid)}")
                             }
                         }
                     }
                 }
 
-                Text("2. اختر ${if(isSale) "العميل" else "المورد"} (اختياري)", fontWeight=FontWeight.Bold)
-                partyList.forEach { party -> TextButton(onClick={selectedParty=party}) { Text((if(selectedParty?.id==party.id) "✓ " else "")+party.name+" — رصيد "+money(party.balance)) } }
-                TextButton(onClick={selectedParty=null}) { Text(if (selectedParty == null) "✓ بدون حساب / نقدي" else "بدون حساب / نقدي") }
-
-                Text("3. الدفع والترحيل", fontWeight = FontWeight.Bold)
-                Field("المدفوع الآن", paid, { paid = it })
-
-                // Calculate total from added lines (or currently selected product if user didn't click add yet)
-                val effectiveLines = remember(invoiceLines, selectedProduct, invoiceQty, invoicePrice) {
-                    val pendingLine = selectedProduct?.let { product ->
-                        val q = invoiceQty.toDoubleOrNull() ?: 0.0
-                        val pr = invoicePrice.toDoubleOrNull() ?: 0.0
-                        if (q > 0 && pr >= 0) {
-                            InvoiceDraftLine(product.id, product.name, product.unit, q, pr)
-                        } else null
+                "cash" -> {
+                    Text("تسجيل سند قبض أو صرف", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
+                    Text("الأرصدة المستقلة حسب العملة", fontWeight = FontWeight.Bold)
+                    val balancesByCurrency = db.cashBalancesByCurrency()
+                    listOf("YER" to "ريال يمني", "SAR" to "ريال سعودي", "USD" to "دولار أمريكي").forEach { (code, label) ->
+                        Text("$label: ${money(balancesByCurrency[code] ?: 0.0)}")
                     }
-                    if (pendingLine == null) invoiceLines else invoiceLines + pendingLine
-                }
+                    Text("عملة السند", fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("YER" to "يمني", "SAR" to "سعودي", "USD" to "دولار").forEach { (code, label) ->
+                            FilterChip(selected = cashCurrency == code, onClick = { cashCurrency = code; cashAmount = "" }, label = { Text(label) })
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = {
+                            cashType = "IN"
+                            cashPartyMode = "CUSTOMER"
+                            selectedParty = null
+                        }, modifier = Modifier.weight(1f)) {
+                            Text(if (cashType == "IN") "✓ سند قبض" else "سند قبض")
+                        }
+                        Button(onClick = {
+                            cashType = "OUT"
+                            cashPartyMode = "SUPPLIER"
+                            selectedParty = null
+                        }, modifier = Modifier.weight(1f)) {
+                            Text(if (cashType == "OUT") "✓ سند صرف" else "سند صرف")
+                        }
+                    }
 
-                val total = effectiveLines.sumOf { it.qty * it.unitPrice }
-                Text("الإجمالي الكلي: ${money(total)}   |   المتبقي: ${money((total-(paid.toDoubleOrNull()?:0.0)).coerceAtLeast(0.0))}", fontWeight=FontWeight.Bold)
-
-                Button(onClick = {
-                    runCatching {
-                        val linesToSave = if (invoiceLines.isNotEmpty()) {
-                            // If user also selected a product and left it unadded, include it or require adding
-                            if (selectedProduct != null) {
-                                val q = invoiceQty.toDoubleOrNull() ?: 0.0
-                                val pr = invoicePrice.toDoubleOrNull() ?: 0.0
-                                if (q > 0 && pr >= 0) {
-                                    invoiceLines + InvoiceDraftLine(selectedProduct!!.id, selectedProduct!!.name, selectedProduct!!.unit, q, pr)
-                                } else invoiceLines
-                            } else invoiceLines
+                    Text("نوع الطرف المرتبط بالسند:", fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (cashType == "IN") {
+                            Button(onClick = { cashPartyMode = "CUSTOMER"; selectedParty = null }, modifier = Modifier.weight(1f)) {
+                                Text(if (cashPartyMode == "CUSTOMER") "✓ عميل" else "عميل")
+                            }
                         } else {
-                            val p = selectedProduct ?: error("أضف صنفاً واحداً على الأقل للفاتورة")
-                            val q = invoiceQty.toDoubleOrNull() ?: error("الكمية غير صحيحة")
-                            val pr = invoicePrice.toDoubleOrNull() ?: error("السعر غير صحيح")
-                            listOf(InvoiceDraftLine(p.id, p.name, p.unit, q, pr))
+                            Button(onClick = { cashPartyMode = "SUPPLIER"; selectedParty = null }, modifier = Modifier.weight(1f)) {
+                                Text(if (cashPartyMode == "SUPPLIER") "✓ مورد" else "مورد")
+                            }
                         }
+                        Button(onClick = { cashPartyMode = "OTHER"; selectedParty = null }, modifier = Modifier.weight(1f)) {
+                            Text(if (cashPartyMode == "OTHER") "✓ جهة أخرى / عام" else "جهة أخرى / عام")
+                        }
+                    }
 
-                        val paidAmt = paid.toDoubleOrNull() ?: error("المبلغ المدفوع غير صحيح")
-                        val number = db.createMultiItemInvoice(
-                            type = if (isSale) "SALE" else "PURCHASE",
-                            partyId = selectedParty?.id,
-                            lines = linesToSave,
-                            paid = paidAmt
-                        )
-                        Triple(number, linesToSave, paidAmt)
-                    }.onSuccess { (number, savedLines, paidAmt) ->
-                        val prefs = context.getSharedPreferences("baqalati_settings", android.content.Context.MODE_PRIVATE)
-                        val partyName = selectedParty?.name ?: "نقدي"
-                        invoiceLines = emptyList()
-                        selectedProduct = null
-                        onSaved(if (isSale) "تم ترحيل فاتورة البيع بنجاح" else "تم ترحيل فاتورة الشراء بنجاح")
+                    Field("المبلغ *", cashAmount, { cashAmount = it })
+                    Field("البيان / سبب السند *", note, { note = it })
+
+                    if (cashPartyMode == "CUSTOMER") {
+                        Text("اختر العميل:", fontWeight = FontWeight.Bold)
+                        customers.forEach { party ->
+                            TextButton(onClick = { selectedParty = party }) {
+                                Text((if (selectedParty?.id == party.id) "✓ " else "") + "${party.name} — الرصيد ${money(party.balance)}")
+                            }
+                        }
+                    } else if (cashPartyMode == "SUPPLIER") {
+                        Text("اختر المورد:", fontWeight = FontWeight.Bold)
+                        suppliers.forEach { party ->
+                            TextButton(onClick = { selectedParty = party }) {
+                                Text((if (selectedParty?.id == party.id) "✓ " else "") + "${party.name} — الرصيد ${money(party.balance)}")
+                            }
+                        }
+                    } else {
+                        Field("اسم الجهة الخارجية (اختياري)", cashExternalEntity, { cashExternalEntity = it })
+                    }
+
+                    Button(onClick = {
                         runCatching {
-                            printMultiItemInvoiceReceipt(
-                                context = context,
-                                number = number,
-                                type = if (isSale) "SALE" else "PURCHASE",
-                                party = partyName,
-                                lines = savedLines,
-                                paid = paidAmt,
-                                prefs = prefs
-                            )
-                        }.onFailure {
-                            Toast.makeText(context, "تم ترحيل الفاتورة لكن تعذرت الطباعة: ${it.message}", Toast.LENGTH_LONG).show()
-                        }
-                    }.onFailure { error = it.message ?: "تعذر إنشاء الفاتورة" }
-                }, modifier = Modifier.fillMaxWidth()) { Text("حفظ وترحيل وطباعة الفاتورة") }
-            }
-            "sales", "purchases" -> {
-                val list = remember(revision,screen) { db.invoices(if(screen=="sales") "SALE" else "PURCHASE") }
-                Text("آخر الفواتير (${list.size})",fontWeight=FontWeight.Bold)
-                list.forEach { inv -> Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) { Text(inv.number,fontWeight=FontWeight.Bold); Text(inv.product); Text("${inv.party.ifBlank { "بدون حساب" }} | ${inv.date}"); Text("الإجمالي ${money(inv.total)} — المدفوع ${money(inv.paid)} — المتبقي ${money(inv.total-inv.paid)}") } } }
-            }
-            "cash" -> {
-                Text("تسجيل سند قبض أو صرف",fontWeight=FontWeight.Bold,
-                    style=MaterialTheme.typography.titleLarge)
-                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                    Button(onClick={cashType="IN";selectedParty=null}) {
-                        Text(if(cashType=="IN") "✓ قبض" else "قبض")
-                    }
-                    Button(onClick={cashType="OUT";selectedParty=null}) {
-                        Text(if(cashType=="OUT") "✓ صرف" else "صرف")
-                    }
-                }
-                Field("المبلغ",cashAmount,{cashAmount=it})
-                Field("البيان",note,{note=it})
+                            val amt = cashAmount.toDoubleOrNull() ?: error("أدخل مبلغاً صحيحاً")
+                            val partyIdToLink = if (cashPartyMode == "CUSTOMER" || cashPartyMode == "SUPPLIER") {
+                                selectedParty?.id ?: error(if (cashPartyMode == "CUSTOMER") "اختر العميل أولاً" else "اختر المورد أولاً")
+                            } else null
 
-                val cashParties = if(cashType=="IN") customers else suppliers
-                Text(
-                    if(cashType=="IN") "ربط سند القبض بعميل (اختياري)"
-                    else "ربط سند الصرف بمورد (اختياري)",
-                    fontWeight=FontWeight.Bold
-                )
-                TextButton(onClick={selectedParty=null}) {
-                    Text(if(selectedParty==null) "✓ حركة عامة غير مرتبطة" else "تسجيل كحركة عامة")
+                            db.addCash(
+                                type = cashType,
+                                amount = amt,
+                                note = note,
+                                partyId = partyIdToLink,
+                                externalEntity = if (cashPartyMode == "OTHER") cashExternalEntity else "",
+                                currencyCode = cashCurrency,
+                                exchangeRate = rateFor(cashCurrency)
+                            )
+                            val targetLabel = selectedParty?.name ?: cashExternalEntity.trim().ifBlank { "حركة عامة" }
+                            val voucherName = if (cashType == "IN") "سند قبض" else "سند صرف"
+                            val partyPhoneVal = selectedParty?.phone.orEmpty()
+                            val detailText = "$voucherName\nالطرف: $targetLabel\nالمبلغ: ${money(amt)} ${currencyLabel(cashCurrency)}\nالبيان: ${note.trim()}"
+                            Triple("$voucherName بقيمة ${money(amt)} ${currencyLabel(cashCurrency)} ($targetLabel)", partyPhoneVal, detailText)
+                        }.onSuccess { (msg, pPhone, dText) ->
+                            if (pPhone.isNotBlank()) {
+                                onUpdateNotify(pPhone, dText)
+                            }
+                            cashAmount = ""
+                            note = ""
+                            cashExternalEntity = ""
+                            selectedParty = null
+                            onSaved("تم تسجيل $msg وتحديث الصندوق")
+                        }.onFailure { error = it.message ?: "تعذر تسجيل السند" }
+                    }, modifier = Modifier.fillMaxWidth()) { Text("حفظ وترحيل السند") }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                    Text("آخر حركات الصندوق", fontWeight = FontWeight.Bold)
+                    remember(revision) { db.cashEntries() }.forEach { e ->
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(10.dp)) {
+                                Text("${if (e.type == "IN") "سند قبض" else "سند صرف"}: ${money(e.amount)} ${e.currencyCode}", fontWeight = FontWeight.Bold)
+                                if (e.partyName.isNotBlank()) Text("الطرف: ${e.partyName}")
+                                Text(e.note)
+                                Text(e.date, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
                 }
-                cashParties.forEach { party ->
-                    TextButton(onClick={selectedParty=party}) {
-                        Text(
-                            (if(selectedParty?.id==party.id) "✓ " else "") +
-                            "${party.name} — الرصيد ${money(party.balance)}"
+
+                "expenses" -> {
+                    Text("تسجيل مصروفات النشاط التجاري", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
+                    Text("سجّل مصاريف البقالة مثل الإيجار، الكهرباء، الرواتب، النقل أو الصيانة.", style = MaterialTheme.typography.bodySmall)
+
+                    val quickCategories = listOf("إيجار", "كهرباء ومياه", "رواتب وعمال", "نقل وتوصيل", "صيانة", "مصروفات عامة")
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        quickCategories.take(3).forEach { cat ->
+                            OutlinedButton(onClick = { expenseCategory = cat }, modifier = Modifier.weight(1f)) {
+                                Text(if (expenseCategory == cat) "✓ $cat" else cat)
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        quickCategories.drop(3).forEach { cat ->
+                            OutlinedButton(onClick = { expenseCategory = cat }, modifier = Modifier.weight(1f)) {
+                                Text(if (expenseCategory == cat) "✓ $cat" else cat)
+                            }
+                        }
+                    }
+
+                    Field("بيان المصروف *", expenseTitle, { expenseTitle = it })
+                    Field("تصنيف المصروف", expenseCategory, { expenseCategory = it })
+                    Field("المبلغ *", expenseAmount, { expenseAmount = it })
+                    Field("الجهة المستفيدة (اختياري)", expenseParty, { expenseParty = it })
+                    Field("ملاحظات إضافية (اختياري)", expenseNote, { expenseNote = it })
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("خصم المبلغ مباشرة من الصندوق النقدي", modifier = Modifier.weight(1f))
+                        Switch(checked = expenseFromCash, onCheckedChange = { expenseFromCash = it })
+                    }
+
+                    Button(onClick = {
+                        runCatching {
+                            val amt = expenseAmount.toDoubleOrNull() ?: error("أدخل مبلغ المصروف بشكل صحيح")
+                            val savedTitle = expenseTitle.trim()
+                            db.addExpense(
+                                title = savedTitle,
+                                category = expenseCategory,
+                                amount = amt,
+                                partyName = expenseParty,
+                                fromCash = expenseFromCash,
+                                note = expenseNote,
+                                currencyCode = cashCurrency,
+                                exchangeRate = rateFor(cashCurrency)
+                            )
+                            "مصروف ($savedTitle) بقيمة ${money(amt)}"
+                        }.onSuccess { msg ->
+                            expenseTitle = ""
+                            expenseAmount = ""
+                            expenseParty = ""
+                            expenseNote = ""
+                            onSaved("تم تسجيل $msg")
+                        }.onFailure { error = it.message ?: "تعذر تسجيل المصروف" }
+                    }, modifier = Modifier.fillMaxWidth()) {
+                        Text("حفظ المصروف")
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                    val recentExpenses = remember(revision) { db.expenses() }
+                    Text("آخر المصروفات المسجلة (${recentExpenses.size})", fontWeight = FontWeight.Bold)
+                    recentExpenses.forEach { exp ->
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(10.dp)) {
+                                Text("${exp.title} [${exp.category}] — ${money(exp.amount)} ${exp.currencyCode}", fontWeight = FontWeight.Bold)
+                                if (exp.partyName.isNotBlank()) Text("الجهة: ${exp.partyName}")
+                                Text("${if (exp.fromCash) "مدفوع من الصندوق" else "مستحق / غير نقدي"} | ${exp.date}", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+
+                "settlements" -> {
+                    Text("تحصيل وسداد الأرصدة", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { settlementType = "CUSTOMER"; selectedParty = null; settlementSearch = ""; showSettlementSearch = false }) { Text(if (settlementType == "CUSTOMER") "✓ تحصيل عميل" else "تحصيل عميل") }
+                        Button(onClick = { settlementType = "SUPPLIER"; selectedParty = null; settlementSearch = ""; showSettlementSearch = false }) { Text(if (settlementType == "SUPPLIER") "✓ سداد مورد" else "سداد مورد") }
+                    }
+                    val settlementParties = if (settlementType == "CUSTOMER") customers else suppliers
+                    OutlinedButton(onClick = { showSettlementSearch = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text(selectedParty?.let { "الحساب المختار: ${it.name} — تغيير الحساب" } ?: if (settlementType == "CUSTOMER") "فتح نافذة البحث عن عميل" else "فتح نافذة البحث عن مورد")
+                    }
+                    selectedParty?.let { chosen ->
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(12.dp)) {
+                                Text("الحساب المختار", fontWeight = FontWeight.Bold)
+                                Text(chosen.name)
+                                Text("الرصيد بهذه العملة: ${money(db.partyCurrencyBalances(chosen.id)[settlementCurrency] ?: 0.0)} $settlementCurrency")
+                            }
+                        }
+                    }
+                    if (showSettlementSearch) {
+                        AlertDialog(
+                            onDismissRequest = { showSettlementSearch = false },
+                            title = { Text(if (settlementType == "CUSTOMER") "البحث عن عميل" else "البحث عن مورد") },
+                            text = {
+                                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Field("الاسم أو رقم الهاتف", settlementSearch, { settlementSearch = it })
+                                    val matches = if (settlementSearch.isBlank()) emptyList() else settlementParties.filter {
+                                        it.name.contains(settlementSearch.trim(), ignoreCase = true) || it.phone.contains(settlementSearch.trim())
+                                    }.take(30)
+                                    if (settlementSearch.isBlank()) Text("أدخل جزءاً من الاسم أو رقم الهاتف لعرض النتائج")
+                                    if (settlementSearch.isNotBlank() && matches.isEmpty()) Text("لا توجد نتائج مطابقة")
+                                    matches.forEach { party ->
+                                        TextButton(onClick = {
+                                            selectedParty = party
+                                            showSettlementSearch = false
+                                        }, modifier = Modifier.fillMaxWidth()) {
+                                            Column(Modifier.fillMaxWidth()) {
+                                                Text(party.name, fontWeight = FontWeight.Bold)
+                                                Text("الرصيد: ${money(db.partyCurrencyBalances(party.id)[settlementCurrency] ?: 0.0)} $settlementCurrency", style = MaterialTheme.typography.bodySmall)
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            confirmButton = { TextButton(onClick = { showSettlementSearch = false }) { Text("إغلاق") } },
+                            dismissButton = { TextButton(onClick = { settlementSearch = "" }) { Text("مسح البحث") } }
                         )
                     }
-                }
-
-                Button(onClick={
-                    runCatching {
-                        db.addCash(cashType,cashAmount.toDouble(),note,selectedParty?.id)
-                    }.fold(
-                        { onSaved("تم تسجيل السند وتحديث الصندوق والحساب") },
-                        { error=it.message ?: "تعذر تسجيل الحركة" }
-                    )
-                }, modifier = Modifier.fillMaxWidth()) { Text("تسجيل السند") }
-
-                Text("آخر الحركات",fontWeight=FontWeight.Bold)
-                remember(revision) { db.cashEntries() }.forEach { e ->
-                    Text("${if(e.type=="IN") "قبض" else "صرف"} ${money(e.amount)} — ${e.note} (${e.date})")
-                }
-            }
-            "settlements" -> {
-                Text("تحصيل وسداد الأرصدة",fontWeight=FontWeight.Bold,style=MaterialTheme.typography.titleLarge)
-                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                    Button(onClick={settlementType="CUSTOMER";selectedParty=null}) { Text(if(settlementType=="CUSTOMER") "✓ تحصيل عميل" else "تحصيل عميل") }
-                    Button(onClick={settlementType="SUPPLIER";selectedParty=null}) { Text(if(settlementType=="SUPPLIER") "✓ سداد مورد" else "سداد مورد") }
-                }
-                val settlementParties = if(settlementType=="CUSTOMER") customers else suppliers
-                settlementParties.forEach { party ->
-                    Card(Modifier.fillMaxWidth().clickable { selectedParty=party }, colors=CardDefaults.cardColors(containerColor=if(selectedParty?.id==party.id) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant)) {
-                        Column(Modifier.padding(12.dp)) { Text(party.name,fontWeight=FontWeight.Bold); Text("الرصيد المستحق: ${money(party.balance)}") }
+                    Text("عملة التحصيل / السداد", fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("YER" to "يمني", "SAR" to "سعودي", "USD" to "دولار").forEach { (code, label) ->
+                            FilterChip(selected = settlementCurrency == code, onClick = { settlementCurrency = code; settlementAmount = "" }, label = { Text(label) })
+                        }
                     }
+                    Field("مبلغ التحصيل / السداد (${currencyLabel(settlementCurrency)})", settlementAmount, { settlementAmount = it })
+                    Button(onClick = {
+                        runCatching {
+                            val p = selectedParty ?: error("اختر الحساب أولاً")
+                            val amt = settlementAmount.toDoubleOrNull() ?: error("أدخل المبلغ بشكل صحيح")
+                            db.settleParty(p.id, amt, settlementCurrency, rateFor(settlementCurrency))
+                            val action = if (settlementType == "CUSTOMER") "تحصيل من العميل" else "سداد للمورد"
+                            val notifyBody = "$action: ${p.name}\nالمبلغ: ${money(amt)} ${currencyLabel(settlementCurrency)}"
+                            Triple("$action ${p.name} بقيمة ${money(amt)} ${currencyLabel(settlementCurrency)}", p.phone, notifyBody)
+                        }.onSuccess { (msg, pPhone, notifyBody) ->
+                            if (pPhone.isNotBlank()) {
+                                onUpdateNotify(pPhone, notifyBody)
+                            }
+                            settlementAmount = ""
+                            selectedParty = null
+                            onSaved("تم تسجيل $msg")
+                        }.onFailure { error = it.message ?: "تعذر تسجيل العملية" }
+                    }, modifier = Modifier.fillMaxWidth()) { Text("تأكيد العملية") }
                 }
-                Field("مبلغ التحصيل / السداد",settlementAmount,{settlementAmount=it})
-                Button(onClick={runCatching { val p=selectedParty ?: error("اختر الحساب أولاً"); db.settleParty(p.id,settlementAmount.toDouble()) }.onSuccess { onSaved("تم تسجيل التحصيل / السداد وتحديث الصندوق والرصيد") }.onFailure { error=it.message ?: "تعذر تسجيل العملية" }}, modifier = Modifier.fillMaxWidth()) { Text("تأكيد العملية") }
+
+                "reports" -> {
+                    ReportsScreen(db = db, revision = revision)
+                }
             }
-            "reports" -> {
-                ReportsScreen(db = db, revision = revision)
-            }
+
         }
-    }
     }
 }
 
-@Composable private fun Field(label:String,value:String,onValue:(String)->Unit) { OutlinedTextField(value=value,onValueChange=onValue,label={Text(label)},modifier=Modifier.fillMaxWidth(),singleLine=true) }
-@Composable private fun ProductRow(p:Product, isSelectedForEdit: Boolean = false, onEdit: () -> Unit = {}) {
+@Composable private fun Field(label: String, value: String, onValue: (String) -> Unit) {
+    OutlinedTextField(value = value, onValueChange = onValue, label = { Text(label) }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+}
+
+@Composable private fun ProductRow(p: Product, isSelectedForEdit: Boolean = false, onEdit: () -> Unit = {}) {
     Card(
         Modifier.fillMaxWidth().clickable { onEdit() },
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(
             containerColor = if (isSelectedForEdit) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
         )
@@ -1176,11 +1856,18 @@ private fun DataScreen(db: BaqalatiDatabase, screen: String, revision: Int, modi
         Row(
             Modifier.fillMaxWidth().padding(12.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Column(Modifier.weight(1f)) {
-                Text(p.name, fontWeight = FontWeight.Bold)
-                Text("${p.sku.ifBlank { "بدون باركود" }} | ${qtyText(p.qty)} ${p.unit} | تكلفة ${money(p.cost)} | بيع ${money(p.price)} | حد ${qtyText(p.minQty)}")
+                Text("${p.name} [${p.category}]", fontWeight = FontWeight.Bold)
+                Text("${p.sku.ifBlank { "بدون باركود" }} | ${qtyText(p.qty)} ${p.unit} | تكلفة ${money(p.cost)} | بيع ${money(p.price)}")
+                if (p.extraUnits.isNotEmpty()) {
+                    Text(
+                        "وحدات إضافية: " + p.extraUnits.joinToString("، ") { "${it.unitName} (×${qtyText(it.factor)} - ${money(it.price)})" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
             TextButton(onClick = onEdit) {
                 Text("تعديل", fontWeight = FontWeight.Bold)
@@ -1188,6 +1875,48 @@ private fun DataScreen(db: BaqalatiDatabase, screen: String, revision: Int, modi
         }
     }
 }
-@Composable private fun ReportLine(label:String,value:Double) { Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) { Text(label); Text(money(value),fontWeight=FontWeight.Bold) } }
-private fun money(value:Double):String = String.format(Locale.US,"%,.2f",value)
-private fun qtyText(value:Double):String = String.format(Locale.US,"%.2f",value).trimEnd('0').trimEnd('.')
+
+private fun money(value: Double): String = String.format(Locale.US, "%,.2f", value)
+private fun qtyText(value: Double): String = String.format(Locale.US, "%.2f", value).trimEnd('0').trimEnd('.')
+
+private fun normalizePhoneForMessaging(rawPhone: String): String {
+    val digits = rawPhone.filter { it.isDigit() }
+    return when {
+        digits.startsWith("00967") -> digits.removePrefix("00")
+        digits.startsWith("967") -> digits
+        digits.startsWith("7") && digits.length == 9 -> "967$digits"
+        else -> digits
+    }
+}
+
+private fun sendWhatsAppNotification(context: Context, rawPhone: String, text: String) {
+    val phone = normalizePhoneForMessaging(rawPhone)
+    if (phone.isBlank()) {
+        Toast.makeText(context, "لا يوجد رقم هاتف مسجل", Toast.LENGTH_SHORT).show()
+        return
+    }
+    val url = "https://wa.me/$phone?text=${Uri.encode(text)}"
+    runCatching {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+    }.onFailure {
+        Toast.makeText(context, "تعذر فتح واتساب", Toast.LENGTH_SHORT).show()
+    }
+}
+
+private fun sendSmsNotification(context: Context, rawPhone: String, text: String) {
+    val digits = rawPhone.filter { it.isDigit() || it == '+' }
+    if (digits.isBlank()) {
+        Toast.makeText(context, "لا يوجد رقم هاتف مسجل", Toast.LENGTH_SHORT).show()
+        return
+    }
+    runCatching {
+        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$digits"))
+        intent.putExtra("sms_body", text)
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+    }.onFailure {
+        Toast.makeText(context, "تعذر فتح تطبيق الرسائل النصية", Toast.LENGTH_SHORT).show()
+    }
+}
