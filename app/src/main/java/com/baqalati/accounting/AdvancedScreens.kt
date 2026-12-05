@@ -141,7 +141,7 @@ fun ReportsScreen(db: BaqalatiDatabase, revision: Int) {
     val customers = remember(revision) { db.parties("CUSTOMER") }
     val suppliers = remember(revision) { db.parties("SUPPLIER") }
     val allParties = customers + suppliers
-    val chosenParty = allParties.firstOrNull { it.id == selectedPartyId } ?: allParties.firstOrNull()
+    val chosenParty = allParties.firstOrNull { it.id == selectedPartyId }
 
     Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
         Text("التقارير التفصيلية والمالية", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -263,7 +263,11 @@ fun ReportsScreen(db: BaqalatiDatabase, revision: Int) {
                 }
 
                 if (chosenParty == null) {
-                    Text("لا يوجد عملاء أو موردون مسجلون لعرض كشف الحساب.")
+                    if (allParties.isEmpty()) {
+                        Text("لا يوجد عملاء أو موردون مسجلون لعرض كشف الحساب.")
+                    } else {
+                        Text("اختر عميلاً أو مورداً من القائمة أعلاه لعرض كشف حسابه.")
+                    }
                 } else {
                     val stmtAll = remember(revision, chosenParty.id) { db.partyStatement(chosenParty.id) }
                     val prevBal = stmtAll.filter { fromDate.isNotBlank() && it.date.take(10) < fromDate }

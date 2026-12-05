@@ -477,6 +477,29 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         )
     }
 
+    private fun validateProductPrices(
+        cost: Double,
+        price: Double,
+        extraUnits: List<ProductUnitDraft>
+    ) {
+        require(cost >= 0 && price >= 0) {
+            "التكلفة وسعر البيع يجب أن يكونا صفراً أو أكثر"
+        }
+        require(price + 0.000001 >= cost) {
+            "مرفوض: سعر بيع الصنف أقل من سعر التكلفة"
+        }
+
+        extraUnits.filter { it.unitName.isNotBlank() }.forEach { unit ->
+            require(unit.factor > 0 && unit.price >= 0) {
+                "بيانات الوحدة ${unit.unitName} غير صحيحة"
+            }
+            val unitCost = cost * unit.factor
+            require(unit.price + 0.000001 >= unitCost) {
+                "مرفوض: سعر بيع ${unit.unitName} أقل من تكلفتها (${unitCost})"
+            }
+        }
+    }
+
     fun addProduct(
         name: String,
         sku: String,
@@ -489,7 +512,10 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         extraUnits: List<ProductUnitDraft> = emptyList()
     ) {
         require(name.isNotBlank()) { "أدخل اسم الصنف" }
-        require(cost >= 0 && price >= 0 && openingQty >= 0 && minQty >= 0) { "القيم يجب أن تكون موجبة أو صفر" }
+        require(cost >= 0 && openingQty >= 0 && minQty >= 0) {
+            "التكلفة والكميات يجب أن تكون صفراً أو أكثر"
+        }
+        validateProductPrices(cost, price, extraUnits)
         writableDatabase.beginTransaction()
         try {
             val db = writableDatabase
@@ -545,7 +571,10 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         extraUnits: List<ProductUnitDraft> = emptyList()
     ) {
         require(name.isNotBlank()) { "أدخل اسم الصنف" }
-        require(cost >= 0 && price >= 0 && qty >= 0 && minQty >= 0) { "القيم يجب أن تكون موجبة أو صفر" }
+        require(cost >= 0 && qty >= 0 && minQty >= 0) {
+            "التكلفة والكميات يجب أن تكون صفراً أو أكثر"
+        }
+        validateProductPrices(cost, price, extraUnits)
         val db = writableDatabase
         db.beginTransaction()
         try {
