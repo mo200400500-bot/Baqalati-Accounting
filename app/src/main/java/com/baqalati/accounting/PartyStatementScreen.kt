@@ -1,13 +1,17 @@
 package com.baqalati.accounting
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.print.PrintAttributes
 import android.print.PrintManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -62,10 +66,11 @@ fun PartyStatementScreen(
 
         Card(
             modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
         ) {
             Row(
-                modifier = Modifier.padding(14.dp),
+                modifier = Modifier.padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -73,14 +78,14 @@ fun PartyStatementScreen(
                     Image(
                         bitmap = customBitmap.asImageBitmap(),
                         contentDescription = storeName,
-                        modifier = Modifier.size(48.dp),
+                        modifier = Modifier.size(52.dp),
                         contentScale = ContentScale.Fit
                     )
                 } else if (showFallbackLogo) {
                     Image(
                         painter = painterResource(id = R.drawable.ic_baqalati_logo),
                         contentDescription = storeName,
-                        modifier = Modifier.size(48.dp),
+                        modifier = Modifier.size(52.dp),
                         contentScale = ContentScale.Fit
                     )
                 }
@@ -122,13 +127,14 @@ fun PartyStatementScreen(
         Spacer(Modifier.height(12.dp))
         Card(
             modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
         ) {
-            Column(Modifier.padding(14.dp)) {
+            Column(Modifier.padding(16.dp)) {
                 SummaryLine("الرصيد السابق", previousBalance)
                 SummaryLine("إجمالي عليكم (الفواتير)", totalDebits)
                 SummaryLine("إجمالي لكم واصل (سندات القبض/الصرف)", totalCredits)
-                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                 SummaryLine("الرصيد المتبقي الحالي", closingBalance, bold = true)
             }
         }
@@ -145,12 +151,49 @@ fun PartyStatementScreen(
                     entries = entries
                 )
             },
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp)
         ) {
             Text("طباعة / حفظ PDF بتصميم حديث")
         }
 
-        Spacer(Modifier.height(12.dp))
+        if (party.phone.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            val summaryMsg = "كشف حساب من $storeName\nالاسم: ${party.name}\nإجمالي عليكم: ${statementMoney(totalDebits)}\nإجمالي لكم واصل: ${statementMoney(totalCredits)}\nالرصيد المتبقي: ${statementMoney(closingBalance)}"
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = {
+                        val digits = party.phone.filter { it.isDigit() }
+                        val normalized = when {
+                            digits.startsWith("00967") -> digits.removePrefix("00")
+                            digits.startsWith("967") -> digits
+                            digits.startsWith("7") && digits.length == 9 -> "967$digits"
+                            else -> digits
+                        }
+                        runCatching {
+                            val i = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$normalized?text=${Uri.encode(summaryMsg)}"))
+                            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            context.startActivity(i)
+                        }.onFailure { Toast.makeText(context, "تعذر فتح واتساب", Toast.LENGTH_SHORT).show() }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) { Text("إرسال الكشف واتساب") }
+                OutlinedButton(
+                    onClick = {
+                        val digits = party.phone.filter { it.isDigit() || it == '+' }
+                        runCatching {
+                            val i = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$digits"))
+                            i.putExtra("sms_body", summaryMsg)
+                            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            context.startActivity(i)
+                        }.onFailure { Toast.makeText(context, "تعذر فتح الرسائل", Toast.LENGTH_SHORT).show() }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) { Text("إرسال الكشف SMS") }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
         Text("تفاصيل الحركات", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         var runningBalance = previousBalance
 
@@ -162,6 +205,7 @@ fun PartyStatementScreen(
             runningBalance += entry.increase - entry.decrease
             Card(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(
                     containerColor = if (entry.kind == "INVOICE")
                         MaterialTheme.colorScheme.surfaceContainerLow
@@ -266,20 +310,22 @@ private fun printPartyStatement(
         <!doctype html><html lang="ar" dir="rtl"><head><meta charset="UTF-8">
         <style>
         @page{size:A4;margin:14mm}
-        body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;direction:rtl;margin:0;padding:18px;background:#f8fafc;color:#0f172a}
-        .sheet{background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:22px}
-        .hero{background:linear-gradient(135deg,#0f172a 0%,#0f766e 100%);color:#fff;border-radius:14px;padding:18px;text-align:center;margin-bottom:16px}
-        .hero h2{margin:6px 0 4px;font-size:22px}
+        body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;direction:rtl;margin:0;padding:18px;background:#f1f5f9;color:#0f172a}
+        .sheet{background:#fff;border:1px solid #cbd5e1;border-radius:18px;padding:24px;box-shadow:0 12px 32px rgba(15,23,42,0.08)}
+        .hero{background:linear-gradient(135deg,#0f172a 0%,#0d9488 100%);color:#fff;border-radius:14px;padding:20px;text-align:center;margin-bottom:16px}
+        .hero h2{margin:6px 0 4px;font-size:22px;font-weight:800}
         .hero .sub{font-size:14px;opacity:0.95}
         .meta{display:flex;justify-content:space-between;font-size:12px;color:#475569;margin-bottom:14px}
         .summary{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:14px 0}
-        .box{background:#f1f5f9;border-radius:12px;padding:12px;text-align:center}
+        .box{background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:12px;text-align:center}
         .box .lbl{font-size:11px;color:#64748b}
         .box .val{font-size:15px;font-weight:800;margin-top:4px;color:#0f172a}
         .box.highlight{background:#dcfce7;border:1px solid #86efac}
         .box.highlight .val{color:#166534}
         table{width:100%;border-collapse:collapse;margin-top:14px}
         th{background:#0f172a;color:#fff;padding:10px 8px;font-size:12px}
+        th:first-child{border-top-right-radius:10px}
+        th:last-child{border-top-left-radius:10px}
         td{border-bottom:1px solid #e2e8f0;padding:9px 8px;text-align:center;font-size:12px}
         tr:nth-child(even){background:#f8fafc}
         .footer{margin-top:22px;text-align:center;color:#64748b;font-size:11px}
