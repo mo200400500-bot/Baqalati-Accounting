@@ -81,22 +81,25 @@ fun printMultiItemInvoiceReceipt(
         "max-width: 195mm; margin: 0 auto;"
     }
     val sheetPadding = if (receiptWidth) "12px" else "24px"
-    val headerPadding = if (receiptWidth) "12px" else "18px"
+    val headerPadding = if (receiptWidth) "12px" else "20px"
     val headerTitleSize = if (receiptWidth) "17px" else "24px"
     val docTitleSize = if (receiptWidth) "14px" else "18px"
     val gridColumns = if (receiptWidth) "1fr" else "repeat(3, 1fr)"
     val cellFontSize = if (receiptWidth) "11px" else "13px"
     val statusBadgeText = if (remaining <= 0.001) "مسددة بالكامل" else "آجل / متبقي"
+    val badgeBg = if (remaining <= 0.001) "#dcfce7" else "#fef3c7"
+    val badgeColor = if (remaining <= 0.001) "#166534" else "#92400e"
     val addressHtml = if (storeAddress.isNotBlank()) "<div>${invoiceHtmlEscape(storeAddress)}</div>" else ""
     val phoneHtml = if (storePhone.isNotBlank()) "<div>${invoiceHtmlEscape(storePhone)}</div>" else ""
     val footerText = invoiceHtmlEscape(prefs.getString("receipt_footer", "شكراً لتعاملكم معنا") ?: "")
 
     val itemRows = lines.mapIndexed { idx, line ->
         val lineTotal = line.qty * line.unitPrice
+        val unitBadge = if (line.unit.isNotBlank()) " <span class='unit-tag'>(${invoiceHtmlEscape(line.unit)})</span>" else ""
         "<tr>" +
             "<td>${idx + 1}</td>" +
-            "<td class='item-name'>${invoiceHtmlEscape(line.productName)}</td>" +
-            "<td>${String.format(Locale.US, "%,.2f", line.qty)}</td>" +
+            "<td class='item-name'>${invoiceHtmlEscape(line.productName)}$unitBadge</td>" +
+            "<td>${String.format(Locale.US, "%,.2f", line.qty).trimEnd('0').trimEnd('.')}</td>" +
             "<td>${invoiceMoney(line.unitPrice, currency)}</td>" +
             "<td class='line-total'>${invoiceMoney(lineTotal, currency)}</td>" +
         "</tr>"
@@ -111,19 +114,19 @@ fun printMultiItemInvoiceReceipt(
             direction: rtl;
             margin: 0;
             padding: $bodyPadding;
-            background: #f8fafc;
+            background: #f1f5f9;
             color: #0f172a;
             $bodyWidthRule
         }
         .sheet {
             background: #ffffff;
-            border: 1px solid #e2e8f0;
-            border-radius: 16px;
+            border: 1px solid #cbd5e1;
+            border-radius: 18px;
             padding: $sheetPadding;
-            box-shadow: 0 8px 24px rgba(15, 23, 42, 0.06);
+            box-shadow: 0 12px 32px rgba(15, 23, 42, 0.08);
         }
         .header-box {
-            background: linear-gradient(135deg, #0f766e 0%, #166534 100%);
+            background: linear-gradient(135deg, #0f172a 0%, #0d9488 100%);
             color: #ffffff;
             border-radius: 14px;
             padding: $headerPadding;
@@ -138,17 +141,18 @@ fun printMultiItemInvoiceReceipt(
             align-items: center;
             flex-wrap: wrap;
             gap: 8px;
-            background: #f1f5f9;
-            border-right: 4px solid #0f766e;
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-right: 5px solid #0d9488;
             padding: 10px 14px;
-            border-radius: 10px;
+            border-radius: 12px;
             margin-bottom: 14px;
         }
         .doc-title { font-size: $docTitleSize; font-weight: 800; color: #0f172a; }
         .badge {
-            background: #dcfce7;
-            color: #166534;
-            padding: 4px 10px;
+            background: $badgeBg;
+            color: $badgeColor;
+            padding: 4px 12px;
             border-radius: 999px;
             font-size: 11px;
             font-weight: 700;
@@ -162,8 +166,8 @@ fun printMultiItemInvoiceReceipt(
         .info-card {
             background: #f8fafc;
             border: 1px solid #e2e8f0;
-            border-radius: 10px;
-            padding: 8px 10px;
+            border-radius: 12px;
+            padding: 9px 12px;
         }
         .info-label { font-size: 11px; color: #64748b; }
         .info-val { font-size: 13px; font-weight: 700; color: #0f172a; margin-top: 2px; }
@@ -171,26 +175,28 @@ fun printMultiItemInvoiceReceipt(
         th {
             background: #0f172a;
             color: #ffffff;
-            padding: 9px 6px;
+            padding: 10px 6px;
             font-size: $cellFontSize;
             text-align: center;
         }
-        th:first-child { border-top-right-radius: 8px; }
-        th:last-child { border-top-left-radius: 8px; }
+        th:first-child { border-top-right-radius: 10px; }
+        th:last-child { border-top-left-radius: 10px; }
         td {
-            padding: 9px 6px;
+            padding: 10px 6px;
             border-bottom: 1px solid #e2e8f0;
             text-align: center;
             font-size: $cellFontSize;
         }
-        td.item-name { text-align: right; font-weight: 600; }
+        tr:nth-child(even) td { background: #f8fafc; }
+        td.item-name { text-align: right; font-weight: 700; }
+        .unit-tag { font-size: 11px; color: #0d9488; font-weight: 600; }
         td.line-total { text-align: left; font-weight: 700; color: #0f172a; }
         .summary-box {
             margin-top: 16px;
             background: #f8fafc;
             border: 1px solid #e2e8f0;
-            border-radius: 12px;
-            padding: 12px 14px;
+            border-radius: 14px;
+            padding: 14px 16px;
         }
         .sum-row {
             display: flex;
@@ -204,7 +210,7 @@ fun printMultiItemInvoiceReceipt(
             padding-top: 10px;
             font-size: 16px;
             font-weight: 800;
-            color: #166534;
+            color: #0d9488;
         }
         .footer {
             text-align: center;
@@ -249,7 +255,7 @@ fun printMultiItemInvoiceReceipt(
                 <thead>
                     <tr>
                         <th>#</th>
-                        <th style="text-align:right">الصنف</th>
+                        <th style="text-align:right">الصنف والوحدة</th>
                         <th>الكمية</th>
                         <th>السعر</th>
                         <th style="text-align:left">الإجمالي</th>
