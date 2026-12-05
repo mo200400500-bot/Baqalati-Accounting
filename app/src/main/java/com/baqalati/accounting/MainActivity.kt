@@ -108,8 +108,6 @@ private val menuItems = listOf(
 fun BaqalatiApp(db: BaqalatiDatabase, prefs: SharedPreferences) {
     val context = LocalContext.current
     var screen by remember { mutableStateOf("home") }
-    var lastNotifyPhone by remember { mutableStateOf("") }
-    var lastNotifyText by remember { mutableStateOf("") }
     var revision by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf("") }
 
@@ -928,11 +926,7 @@ private fun DataScreen(
                         }.onSuccess { savedName ->
                             name = ""
                             phone = ""
-                            error = ""
-                            revision++
-                            val msg = if (isCustomerScreen) "تم تسجيل العميل: $savedName" else "تم تسجيل المورد: $savedName"
-                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                            NotificationsHelper.notifyOperation(context, "إشعار المحاسبة", msg)
+                            onSaved(if (isCustomerScreen) "تم تسجيل العميل: $savedName" else "تم تسجيل المورد: $savedName")
                         }.onFailure { error = it.message ?: "تعذر الحفظ" }
                     }, modifier = Modifier.fillMaxWidth()) { Text("حفظ الحساب") }
 
@@ -1116,14 +1110,6 @@ private fun DataScreen(
                                 listOf(InvoiceDraftLine(p.id, p.name, p.unit, q, pr))
                             }
 
-                            if (isSale) {
-                                linesToSave.forEach { draftLine ->
-                                    val prodCost = products.firstOrNull { it.id == draftLine.productId }?.cost ?: 0.0
-                                    if (draftLine.unitPrice + 0.000001 < prodCost) {
-                                        error("مرفوض: لا يمكن بيع (${draftLine.productName}) بسعر (${money(draftLine.unitPrice)}) أقل من سعر التكلفة (${money(prodCost)})")
-                                    }
-                                }
-                            }
                             val paidAmt = paid.toDoubleOrNull() ?: error("المبلغ المدفوع غير صحيح")
                             val invTotal = linesToSave.sumOf { it.qty * it.unitPrice }
                             val number = db.createMultiItemInvoice(
@@ -1144,12 +1130,6 @@ private fun DataScreen(
                             } else {
                                 "فاتورة شراء ($number) من المورد: $partyName بقيمة ${money(invTotal)}"
                             }
-                            val custPhone = if (isSale) selectedParty?.phone.orEmpty() else ""
-                            if (isSale && custPhone.isNotBlank()) {
-                                val remAmt = (invTotal - paidAmt).coerceAtLeast(0.0)
-                                lastNotifyPhone = custPhone
-                                lastNotifyText = "فاتورة بيع رقم $number\nالعميل: $partyName\nالإجمالي: ${money(invTotal)}\nالمدفوع: ${money(paidAmt)}\nالمتبقي: ${money(remAmt)}"
-                            }
                             onSaved(opMsg)
                             runCatching {
                                 printMultiItemInvoiceReceipt(
@@ -1166,28 +1146,6 @@ private fun DataScreen(
                             }
                         }.onFailure { error = it.message ?: "تعذر إنشاء الفاتورة" }
                     }, modifier = Modifier.fillMaxWidth()) { Text("حفظ وترحيل وطباعة الفاتورة") }
-
-                    if (lastNotifyText.isNotBlank()) {
-                        Card(
-                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
-                        ) {
-                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("إرسال إشعار فوري إلى (${lastNotifyPhone})", fontWeight = FontWeight.Bold)
-                                Text(lastNotifyText, style = MaterialTheme.typography.bodySmall)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(
-                                        onClick = { sendWhatsAppNotification(context, lastNotifyPhone, lastNotifyText) },
-                                        modifier = Modifier.weight(1f)
-                                    ) { Text("واتساب") }
-                                    OutlinedButton(
-                                        onClick = { sendSmsNotification(context, lastNotifyPhone, lastNotifyText) },
-                                        modifier = Modifier.weight(1f)
-                                    ) { Text("رسالة نصية") }
-                                }
-                            }
-                        }
-                    }
                 }
 
                 "sales", "purchases" -> {
@@ -1438,45 +1396,3 @@ private fun DataScreen(
 
 private fun money(value: Double): String = String.format(Locale.US, "%,.2f", value)
 private fun qtyText(value: Double): String = String.format(Locale.US, "%.2f", value).trimEnd('0').trimEnd('.')
-
-private fun normalizePhoneForMessaging(rawPhone: String): String {
-    val digits = rawPhone.filter { it.isDigit() }
-    return when {
-        digits.startsWith("00967") -> digits.removePrefix("00")
-        digits.startsWith("967") -> digits
-        digits.startsWith("7") && digits.length == 9 -> "967$digits"
-        else -> digits
-    }
-}
-
-private fun sendWhatsAppNotification(context: android.content.Context, rawPhone: String, text: String) {
-    val phone = normalizePhoneForMessaging(rawPhone)
-    if (phone.isBlank()) {
-        Toast.makeText(context, "لا يوجد رقم هاتف مسجل", Toast.LENGTH_SHORT).show()
-        return
-    }
-    val url = "https://wa.me/$phone?text=${android.net.Uri.encode(text)}"
-    runCatching {
-        val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
-        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(intent)
-    }.onFailure {
-        Toast.makeText(context, "تعذر فتح واتساب", Toast.LENGTH_SHORT).show()
-    }
-}
-
-private fun sendSmsNotification(context: android.content.Context, rawPhone: String, text: String) {
-    val digits = rawPhone.filter { it.isDigit() || it == '+' }
-    if (digits.isBlank()) {
-        Toast.makeText(context, "لا يوجد رقم هاتف مسجل", Toast.LENGTH_SHORT).show()
-        return
-    }
-    runCatching {
-        val intent = android.content.Intent(android.content.Intent.ACTION_SENDTO, android.net.Uri.parse("smsto:$digits"))
-        intent.putExtra("sms_body", text)
-        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(intent)
-    }.onFailure {
-        Toast.makeText(context, "تعذر فتح تطبيق الرسائل النصية", Toast.LENGTH_SHORT).show()
-    }
-}
