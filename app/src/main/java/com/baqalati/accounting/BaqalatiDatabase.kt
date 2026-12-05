@@ -481,9 +481,6 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                     if (!c.moveToFirst()) error("أحد الأصناف غير موجود")
                     ResolvedLine(line.productId, c.getString(0), line.qty, line.unitPrice, c.getDouble(1), c.getDouble(3))
                 }
-                if (type == "SALE" && line.unitPrice + 0.000001 < p.oldCost) {
-                    error("مرفوض: لا يمكن بيع الصنف (${p.name}) بسعر (${line.unitPrice}) أقل من سعر التكلفة (${p.oldCost})")
-                }
                 total += line.qty * line.unitPrice
                 totalQty += line.qty
                 costTotal += line.qty * p.oldCost
