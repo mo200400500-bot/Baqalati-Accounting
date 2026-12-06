@@ -2,6 +2,8 @@ package com.baqalati.accounting
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -11,8 +13,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.widget.Toast
 import android.telephony.SmsManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -76,10 +78,14 @@ import com.journeyapps.barcodescanner.CaptureActivity
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 private const val MAIN_LICENSE_PREFS = "baqalati_license_prefs"
 private const val MAIN_KEY_LICENSE = "saved_license_key"
+private const val MAIN_KEY_FREE_OPS = "free_operations_used"
+private const val FREE_OPERATIONS_LIMIT = 5
 private const val MAIN_LICENSE_SALT = "St@rN3t_B@q@l@ti_98xK2#mP7vL4zQ"
 
 private fun mainSha256(input: String): String {
@@ -87,34 +93,56 @@ private fun mainSha256(input: String): String {
     return bytes.joinToString("") { "%02x".format(it) }
 }
 
-private fun isAppLicensed(context: Context): Boolean {
-    val prefs = context.getSharedPreferences(MAIN_LICENSE_PREFS, Context.MODE_PRIVATE)
-    val saved = prefs.getString(MAIN_KEY_LICENSE, null)?.trim()?.uppercase(Locale.US).orEmpty()
-    if (saved.isBlank()) return false
-
+private fun getMainDeviceId(context: Context): String {
     val rawId = Settings.Secure.getString(
         context.contentResolver,
         Settings.Secure.ANDROID_ID
     ) ?: "UNKNOWN_DEVICE"
-    val deviceId = mainSha256("$rawId|$MAIN_LICENSE_SALT").take(8).uppercase(Locale.US)
+    return mainSha256("$rawId|$MAIN_LICENSE_SALT").take(8).uppercase(Locale.US)
+}
+
+private fun validateLicenseCodeDetailed(code: String, deviceId: String): Pair<Boolean, Long?> {
+    val saved = code.trim().uppercase(Locale.US)
+    if (saved.isBlank()) return false to null
 
     val parts = saved.split("-")
-    if (parts.size != 4 || parts[0] != "LIC") return false
-    if (parts[1] != deviceId) return false
+    if (parts.size != 4 || parts[0] != "LIC") return false to null
+    if (parts[1] != deviceId) return false to null
 
     val expiryMillis = if (parts[2] == "PERM") {
         0L
     } else {
-        parts[2].toLongOrNull() ?: return false
+        parts[2].toLongOrNull() ?: return false to null
     }
 
     val expectedSig = mainSha256("${parts[1]}|$expiryMillis|$MAIN_LICENSE_SALT")
         .take(6)
         .uppercase(Locale.US)
-    if (parts[3] != expectedSig) return false
+    if (parts[3] != expectedSig) return false to null
 
-    if (expiryMillis > 0L && System.currentTimeMillis() > expiryMillis) return false
-    return true
+    if (expiryMillis > 0L && System.currentTimeMillis() > expiryMillis) {
+        return false to expiryMillis
+    }
+    return true to if (expiryMillis > 0L) expiryMillis else null
+}
+
+private fun isAppLicensed(context: Context): Boolean {
+    val prefs = context.getSharedPreferences(MAIN_LICENSE_PREFS, Context.MODE_PRIVATE)
+    val saved = prefs.getString(MAIN_KEY_LICENSE, null).orEmpty()
+    val deviceId = getMainDeviceId(context)
+    return validateLicenseCodeDetailed(saved, deviceId).first
+}
+
+private fun getFreeOperationsUsed(context: Context): Int {
+    val prefs = context.getSharedPreferences(MAIN_LICENSE_PREFS, Context.MODE_PRIVATE)
+    return prefs.getInt(MAIN_KEY_FREE_OPS, 0)
+}
+
+private fun incrementFreeOperationsUsed(context: Context): Int {
+    val prefs = context.getSharedPreferences(MAIN_LICENSE_PREFS, Context.MODE_PRIVATE)
+    val next = prefs.getInt(MAIN_KEY_FREE_OPS, 0) + 1
+    prefs.edit().putInt(MAIN_KEY_FREE_OPS, next).apply()
+    return next
 }
 
 class MainActivity : ComponentActivity() {
@@ -126,23 +154,11 @@ class MainActivity : ComponentActivity() {
         database = BaqalatiDatabase(this)
         setContent {
             MaterialTheme {
-                val context = LocalContext.current
-                var isLicensed by remember { mutableStateOf(isAppLicensed(context)) }
-
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                    if (!isLicensed) {
-                        LicenseScreen(
-                            onLicenseActivated = {
-                                isLicensed = isAppLicensed(context)
-                            }
-                        )
-                    } else {
-                        BaqalatiApp(
-                            db = database,
-                            prefs = getSharedPreferences("baqalati_settings", MODE_PRIVATE),
-                            onOpenLicense = { isLicensed = false }
-                        )
-                    }
+                    BaqalatiApp(
+                        db = database,
+                        prefs = getSharedPreferences("baqalati_settings", MODE_PRIVATE)
+                    )
                 }
             }
         }
@@ -167,17 +183,15 @@ private val menuItems = listOf(
     MenuItem("تحصيل وسداد الديون", "تحصيل أرصدة العملاء وسداد الموردين", "settlements", "🔄"),
     MenuItem("التقارير التفصيلية", "فواتير المبيعات والمشتريات وكشف الحساب والمصروفات", "reports", "📊"),
     MenuItem("بيانات وشعار البقالة", "اختيار اسم وشعار المحل وبيانات التواصل", "store", "🏪"),
-    MenuItem("الإعدادات", "العملة وتنسيق الفواتير", "settings", "⚙️"),
-    MenuItem("النسخ الاحتياطي", "حفظ نسخة أو استعادة بيانات البقالة", "backup", "💾"),
-    MenuItem("ترخيص التطبيق", "عرض معرّف الجهاز وحالة التفعيل وتجديد المفتاح", "license", "🔑")
+    MenuItem("الإعدادات", "العملة وتنسيق الفواتير والترخيص", "settings", "⚙️"),
+    MenuItem("النسخ الاحتياطي", "حفظ نسخة أو استعادة بيانات البقالة", "backup", "💾")
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BaqalatiApp(
     db: BaqalatiDatabase,
-    prefs: SharedPreferences,
-    onOpenLicense: () -> Unit = {}
+    prefs: SharedPreferences
 ) {
     val context = LocalContext.current
     var screen by remember { mutableStateOf("home") }
@@ -185,6 +199,9 @@ fun BaqalatiApp(
     var lastNotifyText by remember { mutableStateOf("") }
     var revision by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf("") }
+    var isLicensed by remember { mutableStateOf(isAppLicensed(context)) }
+    var freeOpsUsed by remember { mutableIntStateOf(getFreeOperationsUsed(context)) }
+    var showLicenseGate by remember { mutableStateOf(false) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -262,7 +279,38 @@ fun BaqalatiApp(
         }
         revision++
         message = opDetails
+
+        val currentlyLicensed = isAppLicensed(context)
+        isLicensed = currentlyLicensed
+        if (!currentlyLicensed) {
+            val updatedUsed = incrementFreeOperationsUsed(context)
+            freeOpsUsed = updatedUsed
+            val remaining = (FREE_OPERATIONS_LIMIT - updatedUsed).coerceAtLeast(0)
+            if (updatedUsed >= FREE_OPERATIONS_LIMIT) {
+                showLicenseGate = true
+                return
+            } else if (remaining > 0) {
+                Toast.makeText(
+                    context,
+                    "حركة مجانية: تبقّى $remaining من أصل $FREE_OPERATIONS_LIMIT حركات مجانية",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+
         screen = targetScreen
+    }
+
+    if (showLicenseGate && !isLicensed) {
+        LicenseScreen(
+            onLicenseActivated = {
+                isLicensed = isAppLicensed(context)
+                if (isLicensed) {
+                    showLicenseGate = false
+                }
+            }
+        )
+        return
     }
 
     Scaffold(
@@ -334,14 +382,7 @@ fun BaqalatiApp(
                 storeName = storeName,
                 revision = revision,
                 message = message,
-                onOpen = { target ->
-                    if (target == "license") {
-                        onOpenLicense()
-                    } else {
-                        screen = target
-                        message = ""
-                    }
-                },
+                onOpen = { screen = it; message = "" },
                 modifier = Modifier.padding(padding)
             )
         } else if (screen == "store") {
@@ -356,6 +397,15 @@ fun BaqalatiApp(
             SettingsScreen(
                 prefs = prefs,
                 db = db,
+                isLicensed = isLicensed,
+                freeOpsUsed = freeOpsUsed,
+                freeOpsLimit = FREE_OPERATIONS_LIMIT,
+                onLicenseUpdated = {
+                    isLicensed = isAppLicensed(context)
+                    if (isLicensed) {
+                        showLicenseGate = false
+                    }
+                },
                 modifier = Modifier.padding(padding),
                 onSaved = { text ->
                     triggerOperationFeedback("تحديث الإعدادات", text, "home")
@@ -367,12 +417,6 @@ fun BaqalatiApp(
                 modifier = Modifier.padding(padding),
                 onSaved = { text ->
                     triggerOperationFeedback("النسخ الاحتياطي", text, "home")
-                }
-            )
-        } else if (screen == "license") {
-            LicenseScreen(
-                onLicenseActivated = {
-                    triggerOperationFeedback("تفعيل الترخيص", "تم تحديث وتفعيل ترخيص التطبيق", "home")
                 }
             )
         } else {
@@ -760,9 +804,17 @@ private fun StoreProfileScreen(
 private fun SettingsScreen(
     prefs: SharedPreferences,
     db: BaqalatiDatabase,
+    isLicensed: Boolean,
+    freeOpsUsed: Int,
+    freeOpsLimit: Int,
+    onLicenseUpdated: () -> Unit,
     modifier: Modifier = Modifier,
     onSaved: (String) -> Unit
 ) {
+    val context = LocalContext.current
+    val licensePrefs = remember { context.getSharedPreferences(MAIN_LICENSE_PREFS, Context.MODE_PRIVATE) }
+    val deviceId = remember { getMainDeviceId(context) }
+
     var currency by remember { mutableStateOf(prefs.getString("currency_name", "ريال يمني").orEmpty()) }
     var defaultCashCurrency by remember { mutableStateOf(prefs.getString("default_cash_currency", "YER").orEmpty()) }
     var sendMode by remember { mutableStateOf(prefs.getString("message_send_mode", "SMS").orEmpty()) }
@@ -775,6 +827,14 @@ private fun SettingsScreen(
     var showAddress by remember { mutableStateOf(prefs.getBoolean("print_address", true)) }
     var showPhone by remember { mutableStateOf(prefs.getBoolean("print_phone", true)) }
     var error by remember { mutableStateOf("") }
+
+    var licenseInput by remember { mutableStateOf("") }
+    var licenseFeedback by remember {
+        mutableStateOf(
+            if (isLicensed) "التطبيق مفعّل بالكامل"
+            else "تم استخدام $freeOpsUsed من أصل $freeOpsLimit حركات مجانية"
+        )
+    }
 
     Column(
         modifier = modifier
@@ -836,7 +896,7 @@ private fun SettingsScreen(
                         .putString("default_cash_currency", defaultCashCurrency)
                         .putString("message_send_mode", sendMode)
                         .putString("exchange_SAR", sarRate.trim())
-                        .putString("exchange_USD", usdRate.trim())
+                        .putString("exchange_USD", usdRate.toDouble().toString())
                         .putString("receipt_footer", receiptFooter.trim())
                         .putString("invoice_title_sale", saleInvoiceTitle.trim())
                         .putString("invoice_title_purchase", purchaseInvoiceTitle.trim())
@@ -851,6 +911,67 @@ private fun SettingsScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Text("حفظ الإعدادات")
+        }
+
+        HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("ترخيص التطبيق والنسخة المجانية", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                Text("معرّف الجهاز (Device ID): $deviceId", fontWeight = FontWeight.Bold)
+                OutlinedButton(
+                    onClick = {
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        clipboard.setPrimaryClip(ClipData.newPlainText("Device ID", deviceId))
+                        Toast.makeText(context, "تم نسخ معرّف الجهاز", Toast.LENGTH_SHORT).show()
+                    }
+                ) {
+                    Text("نسخ معرّف الجهاز")
+                }
+
+                if (!isLicensed) {
+                    val remaining = (freeOpsLimit - freeOpsUsed).coerceAtLeast(0)
+                    Text("الحركات المجانية المتبقية: $remaining من $freeOpsLimit", style = MaterialTheme.typography.bodySmall)
+                    Field("مفتاح الترخيص", licenseInput, { licenseInput = it })
+                    Button(
+                        onClick = {
+                            val trimmed = licenseInput.trim().uppercase(Locale.US)
+                            val (ok, exp) = validateLicenseCodeDetailed(trimmed, deviceId)
+                            if (ok) {
+                                licensePrefs.edit().putString(MAIN_KEY_LICENSE, trimmed).apply()
+                                val expText = exp?.let {
+                                    val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+                                    " (ينتهي في: ${sdf.format(Date(it))})"
+                                } ?: " (دائم)"
+                                licenseFeedback = "تم تفعيل الترخيص بنجاح$expText"
+                                Toast.makeText(context, licenseFeedback, Toast.LENGTH_LONG).show()
+                                onLicenseUpdated()
+                            } else {
+                                licenseFeedback = if (exp != null) {
+                                    "انتهت صلاحية الترخيص"
+                                } else {
+                                    "مفتاح الترخيص غير صحيح أو غير مطابق لهذا الجهاز"
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("تفعيل الترخيص")
+                    }
+                } else {
+                    Text("حالة الترخيص: مفعّل", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                }
+
+                Text(
+                    licenseFeedback,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isLicensed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }
