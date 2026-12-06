@@ -456,16 +456,28 @@ private fun HomeScreen(
     val customLogoBitmap = remember(revision) { StoreBranding.loadCustomLogoBitmap(context, prefs) }
     val useFallbackLogo = remember(revision) { StoreBranding.useDefaultLogoFallback(prefs) }
 
-    val topGridIcons = listOf(
-        Triple("🛒", "بيع جديد", "sale"),
-        Triple("📦", "الأصناف", "products"),
-        Triple("👥", "العملاء", "customers"),
-        Triple("🚚", "الموردون", "suppliers"),
-        Triple("📥", "شراء جديد", "purchase"),
-        Triple("💵", "الصندوق", "cash"),
-        Triple("💸", "المصروفات", "expenses"),
-        Triple("📊", "التقارير", "reports")
-    )
+    val quickIcons = remember {
+        menuItems.map { item ->
+            val shortLabel = when (item.screen) {
+                "products" -> "الأصناف"
+                "sale" -> "بيع جديد"
+                "sales" -> "المبيعات"
+                "purchase" -> "شراء جديد"
+                "purchases" -> "المشتريات"
+                "customers" -> "العملاء"
+                "suppliers" -> "الموردون"
+                "cash" -> "الصندوق"
+                "expenses" -> "المصروفات"
+                "settlements" -> "السداد"
+                "reports" -> "التقارير"
+                "store" -> "المحل"
+                "settings" -> "الإعدادات"
+                "backup" -> "النسخ"
+                else -> item.title
+            }
+            Triple(item.icon, shortLabel, item.screen)
+        }
+    }
 
     Column(
         modifier = modifier
@@ -519,11 +531,11 @@ private fun HomeScreen(
         }
 
         Text(
-            "أيقونات الوصول السريع",
+            "أيقونات الوصول السريع (جميع الخدمات)",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold
         )
-        topGridIcons.chunked(4).forEach { rowItems ->
+        quickIcons.chunked(4).forEach { rowItems ->
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -532,6 +544,9 @@ private fun HomeScreen(
                     QuickActionCard(emoji, label, Modifier.weight(1f)) {
                         onOpen(target)
                     }
+                }
+                repeat(4 - rowItems.size) {
+                    Spacer(Modifier.weight(1f))
                 }
             }
         }
@@ -602,6 +617,7 @@ private fun HomeScreen(
         }
     }
 }
+
 
 @Composable
 private fun MetricCard(
