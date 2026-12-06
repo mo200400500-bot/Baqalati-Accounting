@@ -70,6 +70,8 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.baqalati.accounting.license.LicenseManager
+import com.baqalati.accounting.license.LicenseScreen
 import com.journeyapps.barcodescanner.CaptureActivity
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
@@ -84,10 +86,31 @@ class MainActivity : ComponentActivity() {
         database = BaqalatiDatabase(this)
         setContent {
             MaterialTheme {
-                BaqalatiApp(
-                    database,
-                    getSharedPreferences("baqalati_settings", MODE_PRIVATE)
-                )
+                val context = LocalContext.current
+                val licenseManager = remember { LicenseManager(context) }
+                var isLicensed by remember {
+                    mutableStateOf(licenseManager.checkLicenseStatus().isValid)
+                }
+
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                    if (!isLicensed) {
+                        LicenseScreen(
+                            licenseManager = licenseManager,
+                            onLicenseActivated = {
+                                isLicensed = true
+                            }
+                        )
+                    } else {
+                        BaqalatiApp(
+                            db = database,
+                            prefs = getSharedPreferences("baqalati_settings", MODE_PRIVATE),
+                            licenseManager = licenseManager,
+                            onLicenseInvalidated = {
+                                isLicensed = false
+                            }
+                        )
+                    }
+                }
             }
         }
     }
@@ -112,12 +135,18 @@ private val menuItems = listOf(
     MenuItem("التقارير التفصيلية", "فواتير المبيعات والمشتريات وكشف الحساب والمصروفات", "reports", "📊"),
     MenuItem("بيانات وشعار البقالة", "اختيار اسم وشعار المحل وبيانات التواصل", "store", "🏪"),
     MenuItem("الإعدادات", "العملة وتنسيق الفواتير", "settings", "⚙️"),
-    MenuItem("النسخ الاحتياطي", "حفظ نسخة أو استعادة بيانات البقالة", "backup", "💾")
+    MenuItem("النسخ الاحتياطي", "حفظ نسخة أو استعادة بيانات البقالة", "backup", "💾"),
+    MenuItem("ترخيص التطبيق", "عرض معرّف الجهاز وحالة التفعيل وتجديد المفتاح", "license", "🔑")
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BaqalatiApp(db: BaqalatiDatabase, prefs: SharedPreferences) {
+fun BaqalatiApp(
+    db: BaqalatiDatabase,
+    prefs: SharedPreferences,
+    licenseManager: LicenseManager,
+    onLicenseInvalidated: () -> Unit
+) {
     val context = LocalContext.current
     var screen by remember { mutableStateOf("home") }
     var lastNotifyPhone by remember { mutableStateOf("") }
@@ -204,123 +233,128 @@ fun BaqalatiApp(db: BaqalatiDatabase, prefs: SharedPreferences) {
         screen = targetScreen
     }
 
-    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-        Scaffold(
-            topBar = {
-                TopAppBar(
-                    title = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (customLogoBitmap != null) {
-                                Image(
-                                    bitmap = customLogoBitmap.asImageBitmap(),
-                                    contentDescription = storeName,
-                                    modifier = Modifier.size(34.dp),
-                                    contentScale = ContentScale.Fit
-                                )
-                                Spacer(Modifier.width(8.dp))
-                            } else if (useFallbackLogo) {
-                                Image(
-                                    painter = painterResource(id = R.drawable.ic_baqalati_logo),
-                                    contentDescription = storeName,
-                                    modifier = Modifier.size(34.dp),
-                                    contentScale = ContentScale.Fit
-                                )
-                                Spacer(Modifier.width(8.dp))
-                            }
-                            Column {
-                                Text(title, fontWeight = FontWeight.Bold)
-                                if (screen == "home") {
-                                    Text(
-                                        "إدارة النشاط التجاري والمبيعات",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (customLogoBitmap != null) {
+                            Image(
+                                bitmap = customLogoBitmap.asImageBitmap(),
+                                contentDescription = storeName,
+                                modifier = Modifier.size(34.dp),
+                                contentScale = ContentScale.Fit
+                            )
+                            Spacer(Modifier.width(8.dp))
+                        } else if (useFallbackLogo) {
+                            Image(
+                                painter = painterResource(id = R.drawable.ic_baqalati_logo),
+                                contentDescription = storeName,
+                                modifier = Modifier.size(34.dp),
+                                contentScale = ContentScale.Fit
+                            )
+                            Spacer(Modifier.width(8.dp))
                         }
-                    },
-                    navigationIcon = {
-                        if (screen != "home") {
-                            TextButton(onClick = {
-                                screen = "home"
-                                message = ""
-                            }) {
-                                Text("الرئيسية")
+                        Column {
+                            Text(title, fontWeight = FontWeight.Bold)
+                            if (screen == "home") {
+                                Text(
+                                    "إدارة النشاط التجاري والمبيعات",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }
-                )
-            },
-            bottomBar = {
-                NavigationBar {
-                    bottomItems.forEach { item ->
-                        NavigationBarItem(
-                            selected = screen == item.second,
-                            onClick = {
-                                screen = item.second
-                                message = ""
-                            },
-                            icon = { Text(item.third, fontSize = 19.sp) },
-                            label = { Text(item.first) }
-                        )
+                },
+                navigationIcon = {
+                    if (screen != "home") {
+                        TextButton(onClick = {
+                            screen = "home"
+                            message = ""
+                        }) {
+                            Text("الرئيسية")
+                        }
                     }
                 }
+            )
+        },
+        bottomBar = {
+            NavigationBar {
+                bottomItems.forEach { item ->
+                    NavigationBarItem(
+                        selected = screen == item.second,
+                        onClick = {
+                            screen = item.second
+                            message = ""
+                        },
+                        icon = { Text(item.third, fontSize = 19.sp) },
+                        label = { Text(item.first) }
+                    )
+                }
             }
-        ) { padding ->
-            if (screen == "home") {
-                HomeScreen(
-                    db = db,
-                    prefs = prefs,
-                    storeName = storeName,
-                    revision = revision,
-                    message = message,
-                    onOpen = { screen = it; message = "" },
-                    modifier = Modifier.padding(padding)
-                )
-            } else if (screen == "store") {
-                StoreProfileScreen(
-                    prefs = prefs,
-                    modifier = Modifier.padding(padding),
-                    onSaved = { text ->
-                        triggerOperationFeedback("تحديث هوية المحل", text, "home")
-                    }
-                )
-            } else if (screen == "settings") {
-                SettingsScreen(
-                    prefs = prefs,
-                    db = db,
-                    modifier = Modifier.padding(padding),
-                    onSaved = { text ->
-                        triggerOperationFeedback("تحديث الإعدادات", text, "home")
-                    }
-                )
-            } else if (screen == "backup") {
-                BackupScreen(
-                    db = db,
-                    modifier = Modifier.padding(padding),
-                    onSaved = { text ->
-                        triggerOperationFeedback("النسخ الاحتياطي", text, "home")
-                    }
-                )
-            } else {
-                DataScreen(
-                    db = db,
-                    screen = screen,
-                    revision = revision,
-                    lastNotifyPhone = lastNotifyPhone,
-                    lastNotifyText = lastNotifyText,
-                    onUpdateNotify = { phoneVal, textVal ->
-                        lastNotifyPhone = phoneVal
-                        lastNotifyText = textVal
-                    },
-                    onRefreshRevision = { revision++ },
-                    modifier = Modifier.padding(padding),
-                    onSaved = { text ->
-                        val nextScreen = if (screen == "products" || screen == "customers" || screen == "suppliers") screen else "home"
-                        triggerOperationFeedback("عملية جديدة في $storeName", text, nextScreen)
-                    }
-                )
-            }
+        }
+    ) { padding ->
+        if (screen == "home") {
+            HomeScreen(
+                db = db,
+                prefs = prefs,
+                storeName = storeName,
+                revision = revision,
+                message = message,
+                onOpen = { screen = it; message = "" },
+                modifier = Modifier.padding(padding)
+            )
+        } else if (screen == "store") {
+            StoreProfileScreen(
+                prefs = prefs,
+                modifier = Modifier.padding(padding),
+                onSaved = { text ->
+                    triggerOperationFeedback("تحديث هوية المحل", text, "home")
+                }
+            )
+        } else if (screen == "settings") {
+            SettingsScreen(
+                prefs = prefs,
+                db = db,
+                modifier = Modifier.padding(padding),
+                onSaved = { text ->
+                    triggerOperationFeedback("تحديث الإعدادات", text, "home")
+                }
+            )
+        } else if (screen == "backup") {
+            BackupScreen(
+                db = db,
+                modifier = Modifier.padding(padding),
+                onSaved = { text ->
+                    triggerOperationFeedback("النسخ الاحتياطي", text, "home")
+                }
+            )
+        } else if (screen == "license") {
+            LicenseScreen(
+                licenseManager = licenseManager,
+                onLicenseActivated = {
+                    triggerOperationFeedback("تفعيل الترخيص", "تم تحديث وتفعيل ترخيص التطبيق", "home")
+                }
+            )
+        } else {
+            DataScreen(
+                db = db,
+                screen = screen,
+                revision = revision,
+                lastNotifyPhone = lastNotifyPhone,
+                lastNotifyText = lastNotifyText,
+                onUpdateNotify = { phoneVal, textVal ->
+                    lastNotifyPhone = phoneVal
+                    lastNotifyText = textVal
+                },
+                onRefreshRevision = { revision++ },
+                modifier = Modifier.padding(padding),
+                onSaved = { text ->
+                    val nextScreen = if (screen == "products" || screen == "customers" || screen == "suppliers") screen else "home"
+                    triggerOperationFeedback("عملية جديدة في $storeName", text, nextScreen)
+                }
+            )
         }
     }
 }
@@ -1836,7 +1870,6 @@ private fun DataScreen(
                     ReportsScreen(db = db, revision = revision)
                 }
             }
-
         }
     }
 }
