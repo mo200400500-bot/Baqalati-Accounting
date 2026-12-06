@@ -474,7 +474,6 @@ private fun HomeScreen(
             }
         }
 
-        // Top Icon Grid directly in the upper section of the home screen
         Text(
             "أيقونات الوصول السريع",
             style = MaterialTheme.typography.titleMedium,
@@ -889,7 +888,6 @@ private fun DataScreen(
     }
     fun currencyLabel(code: String): String = when (code) { "SAR" -> "ريال سعودي"; "USD" -> "دولار أمريكي"; else -> "ريال يمني" }
 
-    // Product form states + tree category + extra units
     var editingProduct by remember(screen) { mutableStateOf<Product?>(null) }
     var name by remember(screen) { mutableStateOf("") }
     var sku by remember(screen) { mutableStateOf("") }
@@ -903,21 +901,18 @@ private fun DataScreen(
     var productManageSearch by remember(screen) { mutableStateOf("") }
     var selectedCategoryFilter by remember(screen) { mutableStateOf("الكل") }
 
-    // Extra units builder states
     var extraUnitName by remember(screen) { mutableStateOf("") }
     var extraUnitFactor by remember(screen) { mutableStateOf("12") }
     var extraUnitPrice by remember(screen) { mutableStateOf("0") }
     var extraUnitBarcode by remember(screen) { mutableStateOf("") }
     var draftExtraUnits by remember(screen) { mutableStateOf<List<ProductUnitDraft>>(emptyList()) }
 
-    // Party & statement states
     var phone by remember(screen) { mutableStateOf("") }
     var partySearchQuery by remember(screen) { mutableStateOf("") }
     var selectedParty by remember(screen) { mutableStateOf<Party?>(null) }
     var statementParty by remember(screen) { mutableStateOf<Party?>(null) }
     BackHandler(enabled = statementParty != null) { statementParty = null }
 
-    // Multi-item cashier invoice states + selected unit
     var selectedProduct by remember(screen) { mutableStateOf<Product?>(null) }
     var selectedUnitName by remember(screen) { mutableStateOf("") }
     var selectedUnitFactor by remember(screen) { mutableStateOf(1.0) }
@@ -937,7 +932,6 @@ private fun DataScreen(
         invoiceCurrency = nextCode
     }
 
-    // Cash & settlement states
     var cashAmount by remember(screen) { mutableStateOf("") }
     var cashCurrency by remember(screen) { mutableStateOf(settingsPrefs.getString("default_cash_currency", "YER").orEmpty().ifBlank { "YER" }) }
     var settlementCurrency by remember(screen) { mutableStateOf(settingsPrefs.getString("default_cash_currency", "YER").orEmpty().ifBlank { "YER" }) }
@@ -950,7 +944,6 @@ private fun DataScreen(
     var cashExternalEntity by remember(screen) { mutableStateOf("") }
     var note by remember(screen) { mutableStateOf("") }
 
-    // Business expenses states
     var expenseTitle by remember(screen) { mutableStateOf("") }
     var expenseCategory by remember(screen) { mutableStateOf("إيجار") }
     var expenseAmount by remember(screen) { mutableStateOf("") }
@@ -1090,7 +1083,6 @@ private fun DataScreen(
                     Field(if (isEditing) "الكمية الحالية في المخزون (بالوحدة الأساسية)" else "رصيد افتتاحي (بالوحدة الأساسية)", qty, { qty = it })
                     Field("حد التنبيه", minQty, { minQty = it })
 
-                    // Multi-unit card
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp),
@@ -1675,4 +1667,319 @@ private fun DataScreen(
                         }
                     }
 
-                    Text("نوع الطرف المرتبط بالسند:", fontWeight
+                    Text("نوع الطرف المرتبط بالسند:", fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (cashType == "IN") {
+                            Button(onClick = { cashPartyMode = "CUSTOMER"; selectedParty = null }, modifier = Modifier.weight(1f)) {
+                                Text(if (cashPartyMode == "CUSTOMER") "✓ عميل" else "عميل")
+                            }
+                        } else {
+                            Button(onClick = { cashPartyMode = "SUPPLIER"; selectedParty = null }, modifier = Modifier.weight(1f)) {
+                                Text(if (cashPartyMode == "SUPPLIER") "✓ مورد" else "مورد")
+                            }
+                        }
+                        Button(onClick = { cashPartyMode = "OTHER"; selectedParty = null }, modifier = Modifier.weight(1f)) {
+                            Text(if (cashPartyMode == "OTHER") "✓ جهة أخرى / عام" else "جهة أخرى / عام")
+                        }
+                    }
+
+                    Field("المبلغ *", cashAmount, { cashAmount = it })
+                    Field("البيان / سبب السند *", note, { note = it })
+
+                    if (cashPartyMode == "CUSTOMER") {
+                        Text("اختر العميل:", fontWeight = FontWeight.Bold)
+                        customers.forEach { party ->
+                            TextButton(onClick = { selectedParty = party }) {
+                                Text((if (selectedParty?.id == party.id) "✓ " else "") + "${party.name} — الرصيد ${money(party.balance)}")
+                            }
+                        }
+                    } else if (cashPartyMode == "SUPPLIER") {
+                        Text("اختر المورد:", fontWeight = FontWeight.Bold)
+                        suppliers.forEach { party ->
+                            TextButton(onClick = { selectedParty = party }) {
+                                Text((if (selectedParty?.id == party.id) "✓ " else "") + "${party.name} — الرصيد ${money(party.balance)}")
+                            }
+                        }
+                    } else {
+                        Field("اسم الجهة الخارجية (اختياري)", cashExternalEntity, { cashExternalEntity = it })
+                    }
+
+                    Button(onClick = {
+                        runCatching {
+                            val amt = cashAmount.toDoubleOrNull() ?: error("أدخل مبلغاً صحيحاً")
+                            val partyIdToLink = if (cashPartyMode == "CUSTOMER" || cashPartyMode == "SUPPLIER") {
+                                selectedParty?.id ?: error(if (cashPartyMode == "CUSTOMER") "اختر العميل أولاً" else "اختر المورد أولاً")
+                            } else null
+
+                            db.addCash(
+                                type = cashType,
+                                amount = amt,
+                                note = note,
+                                partyId = partyIdToLink,
+                                externalEntity = if (cashPartyMode == "OTHER") cashExternalEntity else "",
+                                currencyCode = cashCurrency,
+                                exchangeRate = rateFor(cashCurrency)
+                            )
+                            val targetLabel = selectedParty?.name ?: cashExternalEntity.trim().ifBlank { "حركة عامة" }
+                            val voucherName = if (cashType == "IN") "سند قبض" else "سند صرف"
+                            val partyPhoneVal = selectedParty?.phone.orEmpty()
+                            val detailText = "$voucherName\nالطرف: $targetLabel\nالمبلغ: ${money(amt)} ${currencyLabel(cashCurrency)}\nالبيان: ${note.trim()}"
+                            Triple("$voucherName بقيمة ${money(amt)} ${currencyLabel(cashCurrency)} ($targetLabel)", partyPhoneVal, detailText)
+                        }.onSuccess { (msg, pPhone, dText) ->
+                            if (pPhone.isNotBlank()) {
+                                onUpdateNotify(pPhone, dText)
+                            }
+                            cashAmount = ""
+                            note = ""
+                            cashExternalEntity = ""
+                            selectedParty = null
+                            onSaved("تم تسجيل $msg وتحديث الصندوق")
+                        }.onFailure { error = it.message ?: "تعذر تسجيل السند" }
+                    }, modifier = Modifier.fillMaxWidth()) { Text("حفظ وترحيل السند") }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                    Text("آخر حركات الصندوق", fontWeight = FontWeight.Bold)
+                    remember(revision) { db.cashEntries() }.forEach { e ->
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(10.dp)) {
+                                Text("${if (e.type == "IN") "سند قبض" else "سند صرف"}: ${money(e.amount)} ${e.currencyCode}", fontWeight = FontWeight.Bold)
+                                if (e.partyName.isNotBlank()) Text("الطرف: ${e.partyName}")
+                                Text(e.note)
+                                Text(e.date, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+
+                "expenses" -> {
+                    Text("تسجيل مصروفات النشاط التجاري", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
+                    Text("سجّل مصاريف البقالة مثل الإيجار، الكهرباء، الرواتب، النقل أو الصيانة.", style = MaterialTheme.typography.bodySmall)
+
+                    val quickCategories = listOf("إيجار", "كهرباء ومياه", "رواتب وعمال", "نقل وتوصيل", "صيانة", "مصروفات عامة")
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        quickCategories.take(3).forEach { cat ->
+                            OutlinedButton(onClick = { expenseCategory = cat }, modifier = Modifier.weight(1f)) {
+                                Text(if (expenseCategory == cat) "✓ $cat" else cat)
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        quickCategories.drop(3).forEach { cat ->
+                            OutlinedButton(onClick = { expenseCategory = cat }, modifier = Modifier.weight(1f)) {
+                                Text(if (expenseCategory == cat) "✓ $cat" else cat)
+                            }
+                        }
+                    }
+
+                    Field("بيان المصروف *", expenseTitle, { expenseTitle = it })
+                    Field("تصنيف المصروف", expenseCategory, { expenseCategory = it })
+                    Field("المبلغ *", expenseAmount, { expenseAmount = it })
+                    Field("الجهة المستفيدة (اختياري)", expenseParty, { expenseParty = it })
+                    Field("ملاحظات إضافية (اختياري)", expenseNote, { expenseNote = it })
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("خصم المبلغ مباشرة من الصندوق النقدي", modifier = Modifier.weight(1f))
+                        Switch(checked = expenseFromCash, onCheckedChange = { expenseFromCash = it })
+                    }
+
+                    Button(onClick = {
+                        runCatching {
+                            val amt = expenseAmount.toDoubleOrNull() ?: error("أدخل مبلغ المصروف بشكل صحيح")
+                            val savedTitle = expenseTitle.trim()
+                            db.addExpense(
+                                title = savedTitle,
+                                category = expenseCategory,
+                                amount = amt,
+                                partyName = expenseParty,
+                                fromCash = expenseFromCash,
+                                note = expenseNote,
+                                currencyCode = cashCurrency,
+                                exchangeRate = rateFor(cashCurrency)
+                            )
+                            "مصروف ($savedTitle) بقيمة ${money(amt)}"
+                        }.onSuccess { msg ->
+                            expenseTitle = ""
+                            expenseAmount = ""
+                            expenseParty = ""
+                            expenseNote = ""
+                            onSaved("تم تسجيل $msg")
+                        }.onFailure { error = it.message ?: "تعذر تسجيل المصروف" }
+                    }, modifier = Modifier.fillMaxWidth()) {
+                        Text("حفظ المصروف")
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                    val recentExpenses = remember(revision) { db.expenses() }
+                    Text("آخر المصروفات المسجلة (${recentExpenses.size})", fontWeight = FontWeight.Bold)
+                    recentExpenses.forEach { exp ->
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(10.dp)) {
+                                Text("${exp.title} [${exp.category}] — ${money(exp.amount)} ${exp.currencyCode}", fontWeight = FontWeight.Bold)
+                                if (exp.partyName.isNotBlank()) Text("الجهة: ${exp.partyName}")
+                                Text("${if (exp.fromCash) "مدفوع من الصندوق" else "مستحق / غير نقدي"} | ${exp.date}", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+
+                "settlements" -> {
+                    Text("تحصيل وسداد الأرصدة", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { settlementType = "CUSTOMER"; selectedParty = null; settlementSearch = ""; showSettlementSearch = false }) { Text(if (settlementType == "CUSTOMER") "✓ تحصيل عميل" else "تحصيل عميل") }
+                        Button(onClick = { settlementType = "SUPPLIER"; selectedParty = null; settlementSearch = ""; showSettlementSearch = false }) { Text(if (settlementType == "SUPPLIER") "✓ سداد مورد" else "سداد مورد") }
+                    }
+                    val settlementParties = if (settlementType == "CUSTOMER") customers else suppliers
+                    OutlinedButton(onClick = { showSettlementSearch = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text(selectedParty?.let { "الحساب المختار: ${it.name} — تغيير الحساب" } ?: if (settlementType == "CUSTOMER") "فتح نافذة البحث عن عميل" else "فتح نافذة البحث عن مورد")
+                    }
+                    selectedParty?.let { chosen ->
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(12.dp)) {
+                                Text("الحساب المختار", fontWeight = FontWeight.Bold)
+                                Text(chosen.name)
+                                Text("الرصيد بهذه العملة: ${money(db.partyCurrencyBalances(chosen.id)[settlementCurrency] ?: 0.0)} $settlementCurrency")
+                            }
+                        }
+                    }
+                    if (showSettlementSearch) {
+                        AlertDialog(
+                            onDismissRequest = { showSettlementSearch = false },
+                            title = { Text(if (settlementType == "CUSTOMER") "البحث عن عميل" else "البحث عن مورد") },
+                            text = {
+                                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Field("الاسم أو رقم الهاتف", settlementSearch, { settlementSearch = it })
+                                    val matches = if (settlementSearch.isBlank()) emptyList() else settlementParties.filter {
+                                        it.name.contains(settlementSearch.trim(), ignoreCase = true) || it.phone.contains(settlementSearch.trim())
+                                    }.take(30)
+                                    if (settlementSearch.isBlank()) Text("أدخل جزءاً من الاسم أو رقم الهاتف لعرض النتائج")
+                                    if (settlementSearch.isNotBlank() && matches.isEmpty()) Text("لا توجد نتائج مطابقة")
+                                    matches.forEach { party ->
+                                        TextButton(onClick = {
+                                            selectedParty = party
+                                            showSettlementSearch = false
+                                        }, modifier = Modifier.fillMaxWidth()) {
+                                            Column(Modifier.fillMaxWidth()) {
+                                                Text(party.name, fontWeight = FontWeight.Bold)
+                                                Text("الرصيد: ${money(db.partyCurrencyBalances(party.id)[settlementCurrency] ?: 0.0)} $settlementCurrency", style = MaterialTheme.typography.bodySmall)
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            confirmButton = { TextButton(onClick = { showSettlementSearch = false }) { Text("إغلاق") } },
+                            dismissButton = { TextButton(onClick = { settlementSearch = "" }) { Text("مسح البحث") } }
+                        )
+                    }
+                    Text("عملة التحصيل / السداد", fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("YER" to "يمني", "SAR" to "سعودي", "USD" to "دولار").forEach { (code, label) ->
+                            FilterChip(selected = settlementCurrency == code, onClick = { settlementCurrency = code; settlementAmount = "" }, label = { Text(label) })
+                        }
+                    }
+                    Field("مبلغ التحصيل / السداد (${currencyLabel(settlementCurrency)})", settlementAmount, { settlementAmount = it })
+                    Button(onClick = {
+                        runCatching {
+                            val p = selectedParty ?: error("اختر الحساب أولاً")
+                            val amt = settlementAmount.toDoubleOrNull() ?: error("أدخل المبلغ بشكل صحيح")
+                            db.settleParty(p.id, amt, settlementCurrency, rateFor(settlementCurrency))
+                            val action = if (settlementType == "CUSTOMER") "تحصيل من العميل" else "سداد للمورد"
+                            val notifyBody = "$action: ${p.name}\nالمبلغ: ${money(amt)} ${currencyLabel(settlementCurrency)}"
+                            Triple("$action ${p.name} بقيمة ${money(amt)} ${currencyLabel(settlementCurrency)}", p.phone, notifyBody)
+                        }.onSuccess { (msg, pPhone, notifyBody) ->
+                            if (pPhone.isNotBlank()) {
+                                onUpdateNotify(pPhone, notifyBody)
+                            }
+                            settlementAmount = ""
+                            selectedParty = null
+                            onSaved("تم تسجيل $msg")
+                        }.onFailure { error = it.message ?: "تعذر تسجيل العملية" }
+                    }, modifier = Modifier.fillMaxWidth()) { Text("تأكيد العملية") }
+                }
+
+                "reports" -> {
+                    ReportsScreen(db = db, revision = revision)
+                }
+            }
+        }
+    }
+}
+
+@Composable private fun Field(label: String, value: String, onValue: (String) -> Unit) {
+    OutlinedTextField(value = value, onValueChange = onValue, label = { Text(label) }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+}
+
+@Composable private fun ProductRow(p: Product, isSelectedForEdit: Boolean = false, onEdit: () -> Unit = {}) {
+    Card(
+        Modifier.fillMaxWidth().clickable { onEdit() },
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isSelectedForEdit) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
+        )
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("${p.name} [${p.category}]", fontWeight = FontWeight.Bold)
+                Text("${p.sku.ifBlank { "بدون باركود" }} | ${qtyText(p.qty)} ${p.unit} | تكلفة ${money(p.cost)} | بيع ${money(p.price)}")
+                if (p.extraUnits.isNotEmpty()) {
+                    Text(
+                        "وحدات إضافية: " + p.extraUnits.joinToString("، ") { "${it.unitName} (×${qtyText(it.factor)} - ${money(it.price)})" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+            TextButton(onClick = onEdit) {
+                Text("تعديل", fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+private fun money(value: Double): String = String.format(Locale.US, "%,.2f", value)
+private fun qtyText(value: Double): String = String.format(Locale.US, "%.2f", value).trimEnd('0').trimEnd('.')
+
+private fun normalizePhoneForMessaging(rawPhone: String): String {
+    val digits = rawPhone.filter { it.isDigit() }
+    return when {
+        digits.startsWith("00967") -> digits.removePrefix("00")
+        digits.startsWith("967") -> digits
+        digits.startsWith("7") && digits.length == 9 -> "967$digits"
+        else -> digits
+    }
+}
+
+private fun sendWhatsAppNotification(context: Context, rawPhone: String, text: String) {
+    val phone = normalizePhoneForMessaging(rawPhone)
+    if (phone.isBlank()) {
+        Toast.makeText(context, "لا يوجد رقم هاتف مسجل", Toast.LENGTH_SHORT).show()
+        return
+    }
+    val url = "https://wa.me/$phone?text=${Uri.encode(text)}"
+    runCatching {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+    }.onFailure {
+        Toast.makeText(context, "تعذر فتح واتساب", Toast.LENGTH_SHORT).show()
+    }
+}
+
+private fun sendSmsNotification(context: Context, rawPhone: String, text: String) {
+    val digits = rawPhone.filter { it.isDigit() || it == '+' }
+    if (digits.isBlank()) {
+        Toast.makeText(context, "لا يوجد رقم هاتف مسجل", Toast.LENGTH_SHORT).show()
+        return
+    }
+    runCatching {
+        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$digits"))
+        intent.putExtra("sms_body", text)
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+    }.onFailure {
+        Toast.makeText(context, "تعذر فتح تطبيق الرسائل النصية", Toast.LENGTH_SHORT).show()
+    }
+}
