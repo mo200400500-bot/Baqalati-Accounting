@@ -8,12 +8,35 @@ android {
     namespace = "com.baqalati.accounting"
     compileSdk = 35
 
+    signingConfigs {
+        create("release") {
+            val storePath = providers.gradleProperty("RELEASE_STORE_FILE").orElse("../keystore/release.jks").get()
+            storeFile = file(storePath)
+            storePassword = providers.gradleProperty("RELEASE_STORE_PASSWORD").orElse("").get()
+            keyAlias = providers.gradleProperty("RELEASE_KEY_ALIAS").orElse("").get()
+            keyPassword = providers.gradleProperty("RELEASE_KEY_PASSWORD").orElse("").get()
+        }
+    }
+
     defaultConfig {
         applicationId = "com.baqalati.accounting"
         minSdk = 24
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.5.0-alpha"
+        versionCode = 6
+        versionName = "0.5.1-alpha"
+    }
+
+    buildTypes {
+        release {
+            val hasReleaseStore = file(providers.gradleProperty("RELEASE_STORE_FILE").orElse("../keystore/release.jks").get()).exists()
+            if (hasReleaseStore) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+            isMinifyEnabled = false
+        }
+        debug {
+            signingConfig = signingConfigs.getByName("debug")
+        }
     }
 
     compileOptions {
