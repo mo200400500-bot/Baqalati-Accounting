@@ -95,7 +95,16 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
             db.execSQL("INSERT OR IGNORE INTO cash_accounts(currency_code,balance) VALUES('YER',0),('SAR',0),('USD',0)")
             db.execSQL("CREATE TABLE IF NOT EXISTS party_balances(party_id INTEGER NOT NULL,currency_code TEXT NOT NULL,balance REAL NOT NULL DEFAULT 0,PRIMARY KEY(party_id,currency_code),FOREIGN KEY(party_id) REFERENCES parties(id) ON DELETE CASCADE)")
             db.execSQL("INSERT OR IGNORE INTO party_balances(party_id,currency_code,balance) SELECT id,'YER',balance FROM parties")
-            listOf("ALTER TABLE invoices ADD COLUMN currency_code TEXT NOT NULL DEFAULT 'YER'", "ALTER TABLE invoices ADD COLUMN exchange_rate REAL NOT NULL DEFAULT 1", "ALTER TABLE cash_entries ADD COLUMN currency_code TEXT NOT NULL DEFAULT 'YER'", "ALTER TABLE cash_entries ADD COLUMN exchange_rate REAL NOT NULL DEFAULT 1", "ALTER TABLE journal_entries ADD COLUMN currency_code TEXT NOT NULL DEFAULT 'YER'", "ALTER TABLE journal_entries ADD COLUMN exchange_rate REAL NOT NULL DEFAULT 1", "ALTER TABLE expenses ADD COLUMN currency_code TEXT NOT NULL DEFAULT 'YER'", "ALTER TABLE expenses ADD COLUMN exchange_rate REAL NOT NULL DEFAULT 1").forEach { sql -> runCatching { db.execSQL(sql) } }
+            listOf(
+                "ALTER TABLE invoices ADD COLUMN currency_code TEXT NOT NULL DEFAULT 'YER'",
+                "ALTER TABLE invoices ADD COLUMN exchange_rate REAL NOT NULL DEFAULT 1",
+                "ALTER TABLE cash_entries ADD COLUMN currency_code TEXT NOT NULL DEFAULT 'YER'",
+                "ALTER TABLE cash_entries ADD COLUMN exchange_rate REAL NOT NULL DEFAULT 1",
+                "ALTER TABLE journal_entries ADD COLUMN currency_code TEXT NOT NULL DEFAULT 'YER'",
+                "ALTER TABLE journal_entries ADD COLUMN exchange_rate REAL NOT NULL DEFAULT 1",
+                "ALTER TABLE expenses ADD COLUMN currency_code TEXT NOT NULL DEFAULT 'YER'",
+                "ALTER TABLE expenses ADD COLUMN exchange_rate REAL NOT NULL DEFAULT 1"
+            ).forEach { sql -> runCatching { db.execSQL(sql) } }
             db.execSQL("UPDATE cash_accounts SET balance=(SELECT COALESCE(SUM(CASE WHEN type='IN' THEN amount ELSE -amount END),0) FROM cash_entries WHERE currency_code='YER') WHERE currency_code='YER'")
         }
     }
@@ -103,6 +112,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
     private fun now() = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
     private fun values(block: ContentValues.() -> Unit) = ContentValues().apply(block)
     private fun SQLiteDatabase.scalar(sql: String): Double = rawQuery(sql, null).use { if (it.moveToFirst()) it.getDouble(0) else 0.0 }
+
     private fun adjustCashAccount(db: SQLiteDatabase, currencyCode: String, delta: Double) {
         db.execSQL("INSERT OR IGNORE INTO cash_accounts(currency_code,balance) VALUES(?,0)", arrayOf(currencyCode))
         db.execSQL("UPDATE cash_accounts SET balance=balance+? WHERE currency_code=?", arrayOf(delta, currencyCode))
@@ -200,7 +210,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
     }
 
     fun parties(type: String): List<Party> = readableDatabase.rawQuery("SELECT id,name,phone,balance FROM parties WHERE type=? ORDER BY name", arrayOf(type)).use { c ->
-        buildList { while (c.moveToNext()) add(Party(c.getLong(0),c.getString(1),c.getString(2),c.getDouble(3))) }
+        buildList { while (c.moveToNext()) add(Party(c.getLong(0), c.getString(1), c.getString(2), c.getDouble(3))) }
     }
 
     fun partyCurrencyBalances(partyId: Long): Map<String, Double> = readableDatabase.rawQuery(
@@ -253,73 +263,75 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
     fun cashEntries(allRecords: Boolean = false): List<CashEntry> {
         val rowLimit = if (allRecords) "" else "LIMIT 200"
         return readableDatabase.rawQuery(
-        """
-        SELECT c.id, c.type, c.amount, c.note, c.created_at,
-               COALESCE(p.name, '') AS party_name,
-               COALESCE(c.party_type, '') AS party_type,
-               c.source, c.currency_code, c.exchange_rate
-        FROM cash_entries c
-        LEFT JOIN parties p ON p.id = c.party_id
-        ORDER BY c.id DESC $rowLimit
-        """.trimIndent(),
-        null
-    ).use { c ->
-        buildList {
-            while (c.moveToNext()) {
-                add(
-                    CashEntry(
-                        id = c.getLong(0),
-                        type = c.getString(1),
-                        amount = c.getDouble(2),
-                        note = c.getString(3),
-                        date = c.getString(4),
-                        partyName = c.getString(5),
-                        partyType = c.getString(6),
-                        source = c.getString(7),
-                        currencyCode = c.getString(8),
-                        exchangeRate = c.getDouble(9)
+            """
+            SELECT c.id, c.type, c.amount, c.note, c.created_at,
+                   COALESCE(p.name, '') AS party_name,
+                   COALESCE(c.party_type, '') AS party_type,
+                   c.source, c.currency_code, c.exchange_rate
+            FROM cash_entries c
+            LEFT JOIN parties p ON p.id = c.party_id
+            ORDER BY c.id DESC $rowLimit
+            """.trimIndent(),
+            null
+        ).use { c ->
+            buildList {
+                while (c.moveToNext()) {
+                    add(
+                        CashEntry(
+                            id = c.getLong(0),
+                            type = c.getString(1),
+                            amount = c.getDouble(2),
+                            note = c.getString(3),
+                            date = c.getString(4),
+                            partyName = c.getString(5),
+                            partyType = c.getString(6),
+                            source = c.getString(7),
+                            currencyCode = c.getString(8),
+                            exchangeRate = c.getDouble(9)
+                        )
                     )
-                )
+                }
             }
         }
-    }
     }
 
     fun expenses(allRecords: Boolean = false): List<ExpenseEntry> {
         val rowLimit = if (allRecords) "" else "LIMIT 200"
         return readableDatabase.rawQuery(
-        "SELECT id, title, category, amount, party_name, from_cash, note, created_at, currency_code, exchange_rate FROM expenses ORDER BY id DESC $rowLimit",
-        null
-    ).use { c ->
-        buildList {
-            while (c.moveToNext()) {
-                add(
-                    ExpenseEntry(
-                        id = c.getLong(0),
-                        title = c.getString(1),
-                        category = c.getString(2),
-                        amount = c.getDouble(3),
-                        partyName = c.getString(4),
-                        fromCash = c.getInt(5) == 1,
-                        note = c.getString(6),
-                        date = c.getString(7),
-                        currencyCode = c.getString(8),
-                        exchangeRate = c.getDouble(9)
+            "SELECT id, title, category, amount, party_name, from_cash, note, created_at, currency_code, exchange_rate FROM expenses ORDER BY id DESC $rowLimit",
+            null
+        ).use { c ->
+            buildList {
+                while (c.moveToNext()) {
+                    add(
+                        ExpenseEntry(
+                            id = c.getLong(0),
+                            title = c.getString(1),
+                            category = c.getString(2),
+                            amount = c.getDouble(3),
+                            partyName = c.getString(4),
+                            fromCash = c.getInt(5) == 1,
+                            note = c.getString(6),
+                            date = c.getString(7),
+                            currencyCode = c.getString(8),
+                            exchangeRate = c.getDouble(9)
+                        )
                     )
-                )
+                }
             }
         }
-    }
     }
 
     fun journalEntries(): List<JournalEntry> = readableDatabase.rawQuery(
         "SELECT id,source,source_id,account,debit,credit,created_at FROM journal_entries ORDER BY id DESC LIMIT 150", null
     ).use { c ->
         buildList {
-            while (c.moveToNext()) add(JournalEntry(
-                c.getLong(0), c.getString(1), c.getLong(2), c.getString(3),
-                c.getDouble(4), c.getDouble(5), c.getString(6)
-            ))
+            while (c.moveToNext()) add(
+                JournalEntry(
+                    c.getLong(0), c.getString(1), c.getLong(2), c.getString(3),
+                    c.getDouble(4), c.getDouble(5), c.getString(6)
+                )
+            )
         }
     }
 
@@ -327,10 +339,12 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         "SELECT m.id,p.name,m.qty_change,m.unit_cost,m.source,m.created_at FROM stock_movements m JOIN products p ON p.id=m.product_id ORDER BY m.id DESC LIMIT 150", null
     ).use { c ->
         buildList {
-            while (c.moveToNext()) add(StockMovement(
-                c.getLong(0), c.getString(1), c.getDouble(2), c.getDouble(3),
-                c.getString(4), c.getString(5)
-            ))
+            while (c.moveToNext()) add(
+                StockMovement(
+                    c.getLong(0), c.getString(1), c.getDouble(2), c.getDouble(3),
+                    c.getString(4), c.getString(5)
+                )
+            )
         }
     }
 
@@ -345,7 +359,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         }
 
         val invoiceType = if (partyType == "CUSTOMER") "SALE" else "PURCHASE"
-        val rows = db.rawQuery("""
+        return db.rawQuery("""
             SELECT created_at, doc_number, items_text, note_text, kind, increase, decrease, doc_id, invoice_type
             FROM (
                 SELECT i.created_at AS created_at,
@@ -427,7 +441,6 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                 }
             }
         }
-        return rows
     }
 
     fun dashboard(): Dashboard {
@@ -672,7 +685,16 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         })
     }
 
-    fun createInvoice(type: String, partyId: Long?, productId: Long, qty: Double, unitPrice: Double, paid: Double, currencyCode: String = "YER", exchangeRate: Double = 1.0): String {
+    fun createInvoice(
+        type: String,
+        partyId: Long?,
+        productId: Long,
+        qty: Double,
+        unitPrice: Double,
+        paid: Double,
+        currencyCode: String = "YER",
+        exchangeRate: Double = 1.0
+    ): String {
         return createMultiItemInvoice(
             type = type,
             partyId = partyId,
@@ -683,7 +705,14 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         )
     }
 
-    fun createMultiItemInvoice(type: String, partyId: Long?, lines: List<InvoiceDraftLine>, paid: Double, currencyCode: String = "YER", exchangeRate: Double = 1.0): String {
+    fun createMultiItemInvoice(
+        type: String,
+        partyId: Long?,
+        lines: List<InvoiceDraftLine>,
+        paid: Double,
+        currencyCode: String = "YER",
+        exchangeRate: Double = 1.0
+    ): String {
         require(type == "SALE" || type == "PURCHASE")
         require(lines.isNotEmpty()) { "أضف صنفاً واحداً على الأقل للفاتورة" }
         require(paid >= 0) { "المبلغ المدفوع غير صحيح" }
@@ -794,6 +823,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                 })
             }
 
+            // خصم المخزون في فواتير البيع (نقداً أو بالآجل) وزيادته في فواتير الشراء
             resolved.groupBy { it.productId }.forEach { (productId, productLines) ->
                 val first = productLines.first()
                 val productBaseQty = productLines.sumOf { it.baseQty }
@@ -806,7 +836,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                 db.update(
                     "products",
                     values {
-                        put("qty", first.oldQty + change)
+                        put("qty", (first.oldQty + change).coerceAtLeast(0.0))
                         if (type == "PURCHASE") put("cost", newCost)
                     },
                     "id=?",
@@ -827,6 +857,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                 db.execSQL("UPDATE parties SET balance=balance+? WHERE id=?", arrayOf(outstanding * exchangeRate, partyId))
                 adjustPartyCurrencyBalance(db, partyId, currencyCode, outstanding)
             }
+
             if (paid > 0) {
                 db.insertOrThrow("cash_entries", null, values {
                     put("type", if (type == "SALE") "IN" else "OUT")
@@ -842,13 +873,11 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                         put("party_type", customerOrSupplier)
                     }
                 })
-            }
-
-            if (paid > 0) {
                 val cashDelta = if (type == "SALE") paid else -paid
                 adjustCashAccount(db, currencyCode, cashDelta)
             }
 
+            val cogsBase = costTotal * exchangeRate
             if (type == "PURCHASE") {
                 journal(db, "INVOICE_PURCHASE", invoiceId, "INVENTORY", total * exchangeRate, 0.0, stamp)
                 journal(db, "INVOICE_PURCHASE", invoiceId, "CASH", 0.0, paid * exchangeRate, stamp)
@@ -857,8 +886,8 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                 journal(db, "INVOICE_SALE", invoiceId, "CASH", paid * exchangeRate, 0.0, stamp)
                 journal(db, "INVOICE_SALE", invoiceId, "CUSTOMERS_RECEIVABLE", (total - paid) * exchangeRate, 0.0, stamp)
                 journal(db, "INVOICE_SALE", invoiceId, "SALES_REVENUE", 0.0, total * exchangeRate, stamp)
-                journal(db, "INVOICE_SALE", invoiceId, "COST_OF_GOODS_SOLD", costTotal, 0.0, stamp)
-                journal(db, "INVOICE_SALE", invoiceId, "INVENTORY", 0.0, costTotal, stamp)
+                journal(db, "INVOICE_SALE", invoiceId, "COST_OF_GOODS_SOLD", cogsBase, 0.0, stamp)
+                journal(db, "INVOICE_SALE", invoiceId, "INVENTORY", 0.0, cogsBase, stamp)
             }
             assertBalanced(db, if (type == "SALE") "INVOICE_SALE" else "INVOICE_PURCHASE", invoiceId)
             db.setTransactionSuccessful()
@@ -1092,7 +1121,21 @@ data class InvoiceDraftLine(
     val unitFactor: Double = 1.0
 )
 
-data class Invoice(val id: Long, val number: String, val type: String, val party: String, val product: String, val qty: Double, val unitPrice: Double, val total: Double, val paid: Double, val date: String, val currencyCode: String = "YER", val exchangeRate: Double = 1.0)
+data class Invoice(
+    val id: Long,
+    val number: String,
+    val type: String,
+    val party: String,
+    val product: String,
+    val qty: Double,
+    val unitPrice: Double,
+    val total: Double,
+    val paid: Double,
+    val date: String,
+    val currencyCode: String = "YER",
+    val exchangeRate: Double = 1.0
+)
+
 data class CashEntry(
     val id: Long,
     val type: String,
@@ -1105,6 +1148,7 @@ data class CashEntry(
     val currencyCode: String = "YER",
     val exchangeRate: Double = 1.0
 )
+
 data class ExpenseEntry(
     val id: Long,
     val title: String,
@@ -1117,8 +1161,26 @@ data class ExpenseEntry(
     val currencyCode: String = "YER",
     val exchangeRate: Double = 1.0
 )
-data class JournalEntry(val id: Long, val source: String, val sourceId: Long, val account: String, val debit: Double, val credit: Double, val date: String)
-data class StockMovement(val id: Long, val product: String, val qtyChange: Double, val unitCost: Double, val source: String, val date: String)
+
+data class JournalEntry(
+    val id: Long,
+    val source: String,
+    val sourceId: Long,
+    val account: String,
+    val debit: Double,
+    val credit: Double,
+    val date: String
+)
+
+data class StockMovement(
+    val id: Long,
+    val product: String,
+    val qtyChange: Double,
+    val unitCost: Double,
+    val source: String,
+    val date: String
+)
+
 data class PartyStatementEntry(
     val date: String,
     val description: String,
@@ -1131,12 +1193,31 @@ data class PartyStatementEntry(
     val invoiceType: String = "",
     val voucherId: Long = 0
 )
-data class Dashboard(val stockValue: Double, val cash: Double, val todaySales: Double, val customerDebt: Double, val supplierDebt: Double, val lowStock: Int)
+
+data class Dashboard(
+    val stockValue: Double,
+    val cash: Double,
+    val todaySales: Double,
+    val customerDebt: Double,
+    val supplierDebt: Double,
+    val lowStock: Int
+)
+
 data class ReportSummary(
-    val sales: Double, val purchases: Double, val costOfSales: Double,
-    val expenses: Double, val otherIncome: Double, val netProfit: Double,
-    val cashIn: Double, val cashOut: Double, val cashBalance: Double,
-    val stockValue: Double, val customerDebt: Double, val supplierDebt: Double,
-    val journalDebits: Double, val journalCredits: Double,
-    val invoiceCount: Int, val cashCount: Int
+    val sales: Double,
+    val purchases: Double,
+    val costOfSales: Double,
+    val expenses: Double,
+    val otherIncome: Double,
+    val netProfit: Double,
+    val cashIn: Double,
+    val cashOut: Double,
+    val cashBalance: Double,
+    val stockValue: Double,
+    val customerDebt: Double,
+    val supplierDebt: Double,
+    val journalDebits: Double,
+    val journalCredits: Double,
+    val invoiceCount: Int,
+    val cashCount: Int
 )
