@@ -279,7 +279,6 @@ fun BaqalatiApp(
         Toast.makeText(context, opDetails, Toast.LENGTH_SHORT).show()
         NotificationsHelper.notifyOperation(context, opTitle, opDetails)
 
-        // أولوية إشعار الواتساب بعد فواتير البيع أو الشراء (إشعار نصي أو صورة فاتورة أنيقة)
         val invNotify = pendingInvoiceNotify
         if (invNotify != null) {
             val waType = prefs.getString("whatsapp_invoice_type", "TEXT") ?: "TEXT"
@@ -1089,6 +1088,7 @@ private fun DataScreen(
     val context = LocalContext.current
     val activity = context as? Activity
     val settingsPrefs = remember { context.getSharedPreferences("baqalati_settings", Context.MODE_PRIVATE) }
+    val storeName = remember(revision) { StoreBranding.getStoreName(settingsPrefs) }
     fun rateFor(code: String): Double = when (code) {
         "SAR" -> settingsPrefs.getString("exchange_SAR", "140")?.toDoubleOrNull() ?: 140.0
         "USD" -> settingsPrefs.getString("exchange_USD", "530")?.toDoubleOrNull() ?: 530.0
@@ -1235,6 +1235,7 @@ private fun DataScreen(
     val isPurchase = screen == "purchase"
     val isSale = screen == "sale"
     val partyList = if (isPurchase) suppliers else customers
+    val isCashSale = isSale && selectedParty == null
 
     if (statementParty != null && (screen == "customers" || screen == "suppliers")) {
         PartyStatementScreen(
@@ -1508,11 +1509,32 @@ private fun DataScreen(
                             Modifier.fillMaxWidth().clickable { statementParty = party },
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
                         ) {
-                            Column(Modifier.padding(12.dp)) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(party.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
                                 if (party.phone.isNotBlank()) Text("الهاتف: ${party.phone}")
                                 Text("الرصيد المستحق: ${money(party.balance)}", fontWeight = FontWeight.Bold)
-                                Text("اضغط لعرض كشف الحساب التفصيلي", style = MaterialTheme.typography.bodySmall)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    OutlinedButton(
+                                        onClick = { statementParty = party },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("كشف الحساب")
+                                    }
+                                    Button(
+                                        onClick = {
+                                            sendWhatsAppPartyStatementImage(
+                                                context = context,
+                                                prefs = settingsPrefs,
+                                                db = db,
+                                                storeName = storeName,
+                                                party = party
+                                            )
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("إرسال كشف صورة")
+                                    }
+                                }
                             }
                         }
                     }
@@ -1730,7 +1752,23 @@ private fun DataScreen(
                     }
 
                     Text("3. الدفع والترحيل", fontWeight = FontWeight.Bold)
-                    Field("المدفوع الآن", paid, { paid = it })
+                    val effectiveLines = remember(invoiceLines, selectedProduct, invoiceQty, invoicePrice, selectedUnitName, selectedUnitFactor) {
+                        val pendingLine = selectedProduct?.let { product ->
+                            val q = invoiceQty.toDoubleOrNull() ?: 0.0
+                            val pr = invoicePrice.toDoubleOrNull() ?: 0.0
+                            val fac = if (selectedUnitFactor > 0) selectedUnitFactor else 1.0
+                            val uName = selectedUnitName.ifBlank { product.unit }
+                            if (q > 0 && pr >= 0) InvoiceDraftLine(product.id, product.name, uName, q, pr, fac) else null
+                        }
+                        if (pendingLine == null) invoiceLines else invoiceLines + pendingLine
+                    }
+                    val total = effectiveLines.sumOf { it.qty * it.unitPrice }
+
+                    if (!isCashSale) {
+                        Field("المدفوع الآن", paid, { paid = it })
+                    } else {
+                        Text("البيع نقدي: يتم تحصيل كامل المبلغ تلقائياً (${money(total)} $invoiceCurrency)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    }
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("طباعة الفاتورة بعد الحفظ (اختياري)", modifier = Modifier.weight(1f))
@@ -1744,22 +1782,15 @@ private fun DataScreen(
                         color = MaterialTheme.colorScheme.primary
                     )
 
-                    val effectiveLines = remember(invoiceLines, selectedProduct, invoiceQty, invoicePrice, selectedUnitName, selectedUnitFactor) {
-                        val pendingLine = selectedProduct?.let { product ->
-                            val q = invoiceQty.toDoubleOrNull() ?: 0.0
-                            val pr = invoicePrice.toDoubleOrNull() ?: 0.0
-                            val fac = if (selectedUnitFactor > 0) selectedUnitFactor else 1.0
-                            val uName = selectedUnitName.ifBlank { product.unit }
-                            if (q > 0 && pr >= 0) InvoiceDraftLine(product.id, product.name, uName, q, pr, fac) else null
-                        }
-                        if (pendingLine == null) invoiceLines else invoiceLines + pendingLine
+                    val effectivePaid = if (isCashSale) total else (paid.toDoubleOrNull() ?: 0.0)
+                    if (!isCashSale) {
+                        Text(
+                            "الإجمالي الكلي: ${money(total)}   |   المتبقي: ${money((total - effectivePaid).coerceAtLeast(0.0))}",
+                            fontWeight = FontWeight.Bold
+                        )
+                    } else {
+                        Text("الإجمالي الكلي: ${money(total)}", fontWeight = FontWeight.Bold)
                     }
-
-                    val total = effectiveLines.sumOf { it.qty * it.unitPrice }
-                    Text(
-                        "الإجمالي الكلي: ${money(total)}   |   المتبقي: ${money((total - (paid.toDoubleOrNull() ?: 0.0)).coerceAtLeast(0.0))}",
-                        fontWeight = FontWeight.Bold
-                    )
 
                     Button(onClick = {
                         runCatching {
@@ -1791,8 +1822,8 @@ private fun DataScreen(
                                     }
                                 }
                             }
-                            val paidAmt = paid.toDoubleOrNull() ?: error("المبلغ المدفوع غير صحيح")
                             val invTotal = linesToSave.sumOf { it.qty * it.unitPrice }
+                            val paidAmt = if (isCashSale) invTotal else (paid.toDoubleOrNull() ?: error("المبلغ المدفوع غير صحيح"))
                             val number = db.createMultiItemInvoice(
                                 type = if (isSale) "SALE" else "PURCHASE",
                                 partyId = selectedParty?.id,
@@ -1809,11 +1840,16 @@ private fun DataScreen(
                             val custPhone = selectedParty?.phone.orEmpty()
                             val remAmt = (invTotal - paidAmt).coerceAtLeast(0.0)
                             val itemsBrief = savedLines.joinToString("، ") { "${it.productName} (${it.unit} × ${qtyText(it.qty)})" }
-                            val notifyMsg = if (isSale) {
-                                "فاتورة بيع رقم $number\nالعميل: $partyName\nالأصناف: $itemsBrief\nالإجمالي: ${money(invTotal)} $invoiceCurrency\nالمدفوع: ${money(paidAmt)}\nالمتبقي: ${money(remAmt)}"
-                            } else {
-                                "فاتورة شراء رقم $number\nالمورد: $partyName\nالأصناف: $itemsBrief\nالإجمالي: ${money(invTotal)} $invoiceCurrency\nالمدفوع: ${money(paidAmt)}\nالمتبقي: ${money(remAmt)}"
-                            }
+                            val notifyMsg = buildFormattedTextWithStoreHeader(
+                                context = context,
+                                prefs = prefs,
+                                storeName = storeName,
+                                body = if (isSale) {
+                                    "فاتورة بيع رقم $number\nالعميل: $partyName\nالأصناف: $itemsBrief\nالإجمالي: ${money(invTotal)} $invoiceCurrency\nالمدفوع: ${money(paidAmt)}\nالمتبقي: ${money(remAmt)}"
+                                } else {
+                                    "فاتورة شراء رقم $number\nالمورد: $partyName\nالأصناف: $itemsBrief\nالإجمالي: ${money(invTotal)} $invoiceCurrency\nالمدفوع: ${money(paidAmt)}\nالمتبقي: ${money(remAmt)}"
+                                }
+                            )
 
                             onSetPendingInvoiceNotify(
                                 PendingInvoiceNotification(
@@ -1963,7 +1999,12 @@ private fun DataScreen(
                             val targetLabel = selectedParty?.name ?: cashExternalEntity.trim().ifBlank { "حركة عامة" }
                             val voucherName = if (cashType == "IN") "سند قبض" else "سند صرف"
                             val partyPhoneVal = selectedParty?.phone.orEmpty()
-                            val detailText = "$voucherName\nالطرف: $targetLabel\nالمبلغ: ${money(amt)} ${currencyLabel(cashCurrency)}\nالبيان: ${note.trim()}"
+                            val detailText = buildFormattedTextWithStoreHeader(
+                                context = context,
+                                prefs = settingsPrefs,
+                                storeName = storeName,
+                                body = "$voucherName\nالطرف: $targetLabel\nالمبلغ: ${money(amt)} ${currencyLabel(cashCurrency)}\nالبيان: ${note.trim()}"
+                            )
                             Triple("$voucherName بقيمة ${money(amt)} ${currencyLabel(cashCurrency)} ($targetLabel)", partyPhoneVal, detailText)
                         }.onSuccess { (msg, pPhone, dText) ->
                             if (pPhone.isNotBlank()) {
@@ -2123,7 +2164,12 @@ private fun DataScreen(
                             val amt = settlementAmount.toDoubleOrNull() ?: error("أدخل المبلغ بشكل صحيح")
                             db.settleParty(p.id, amt, settlementCurrency, rateFor(settlementCurrency))
                             val action = if (settlementType == "CUSTOMER") "تحصيل من العميل" else "سداد للمورد"
-                            val notifyBody = "$action: ${p.name}\nالمبلغ: ${money(amt)} ${currencyLabel(settlementCurrency)}"
+                            val notifyBody = buildFormattedTextWithStoreHeader(
+                                context = context,
+                                prefs = settingsPrefs,
+                                storeName = storeName,
+                                body = "$action: ${p.name}\nالمبلغ: ${money(amt)} ${currencyLabel(settlementCurrency)}"
+                            )
                             Triple("$action ${p.name} بقيمة ${money(amt)} ${currencyLabel(settlementCurrency)}", p.phone, notifyBody)
                         }.onSuccess { (msg, pPhone, notifyBody) ->
                             if (pPhone.isNotBlank()) {
@@ -2137,10 +2183,277 @@ private fun DataScreen(
                 }
 
                 "reports" -> {
-                    ReportsScreen(db = db, revision = revision)
+                    ReportsScreenWithActions(
+                        db = db,
+                        prefs = settingsPrefs,
+                        storeName = storeName,
+                        revision = revision
+                    )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ReportsScreenWithActions(
+    db: BaqalatiDatabase,
+    prefs: SharedPreferences,
+    storeName: String,
+    revision: Int
+) {
+    val context = LocalContext.current
+    val parties = remember(revision) { db.parties("CUSTOMER") + db.parties("SUPPLIER") }
+    var chosenParty by remember(revision) { mutableStateOf(parties.firstOrNull()) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        ReportsScreen(db = db, revision = revision)
+
+        if (parties.isNotEmpty()) {
+            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+            Text("طباعة وإرسال كشف حساب", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                parties.forEach { p ->
+                    FilterChip(
+                        selected = chosenParty?.id == p.id,
+                        onClick = { chosenParty = p },
+                        label = { Text(p.name) }
+                    )
+                }
+            }
+            chosenParty?.let { party ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = {
+                            sendWhatsAppPartyStatementImage(
+                                context = context,
+                                prefs = prefs,
+                                db = db,
+                                storeName = storeName,
+                                party = party
+                            )
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("إرسال كشف صورة")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            printPartyStatementReceipt(
+                                context = context,
+                                prefs = prefs,
+                                db = db,
+                                storeName = storeName,
+                                party = party
+                            )
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("طباعة الكشف")
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun buildFormattedTextWithStoreHeader(
+    context: Context,
+    prefs: SharedPreferences,
+    storeName: String,
+    body: String
+): String {
+    val name = storeName.ifBlank { "بقالتي" }
+    val address = if (prefs.getBoolean("print_address", true)) prefs.getString("store_address", "").orEmpty() else ""
+    val phone = if (prefs.getBoolean("print_phone", true)) prefs.getString("store_phone", "").orEmpty() else ""
+    val now = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
+    val headerLines = buildList {
+        add(name)
+        if (address.isNotBlank()) add("العنوان: $address")
+        if (phone.isNotBlank()) add("هاتف: $phone")
+        add("التاريخ والوقت: $now")
+        add("--------------------")
+    }
+    return headerLines.joinToString("\n") + "\n" + body
+}
+
+private fun buildPartyStatementBitmap(
+    context: Context,
+    prefs: SharedPreferences,
+    db: BaqalatiDatabase,
+    storeName: String,
+    party: Party
+): Bitmap {
+    val entries = runCatching { db.partyStatement(party.id) }.getOrDefault(emptyList())
+    val width = 820
+    val rowHeight = 62
+    val height = (300 + entries.size.coerceAtLeast(1) * rowHeight + 160).coerceAtLeast(640)
+    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    canvas.drawColor(Color.parseColor("#F4F6F9"))
+
+    val cardPaint = Paint().apply { color = Color.WHITE; isAntiAlias = true }
+    val headerPaint = Paint().apply { color = Color.parseColor("#1E3A8A"); isAntiAlias = true }
+    val borderPaint = Paint().apply { color = Color.parseColor("#E2E8F0"); style = Paint.Style.STROKE; strokeWidth = 2f; isAntiAlias = true }
+    val dividerPaint = Paint().apply { color = Color.parseColor("#E5E7EB"); strokeWidth = 1.5f; isAntiAlias = true }
+
+    canvas.drawRoundRect(24f, 24f, width - 24f, height - 24f, 24f, 24f, cardPaint)
+    canvas.drawRoundRect(24f, 24f, width - 24f, height - 24f, 24f, 24f, borderPaint)
+    canvas.drawRoundRect(24f, 24f, width - 24f, 185f, 24f, 24f, headerPaint)
+    canvas.drawRect(24f, 145f, width - 24f, 185f, headerPaint)
+
+    val customLogo = StoreBranding.loadCustomLogoBitmap(context, prefs)
+    val logoSize = 82
+    if (customLogo != null) {
+        val scaled = Bitmap.createScaledBitmap(customLogo, logoSize, logoSize, true)
+        canvas.drawBitmap(scaled, width - 48f - logoSize, 46f, null)
+    }
+
+    val titlePaint = Paint().apply {
+        color = Color.WHITE; textSize = 31f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD); textAlign = Paint.Align.RIGHT; isAntiAlias = true
+    }
+    val subPaint = Paint().apply {
+        color = Color.parseColor("#E2E8F0"); textSize = 20f; textAlign = Paint.Align.RIGHT; isAntiAlias = true
+    }
+    val datePaint = Paint().apply {
+        color = Color.WHITE; textSize = 19f; textAlign = Paint.Align.LEFT; isAntiAlias = true
+    }
+
+    val rightX = if (customLogo != null) width - 148f else width - 48f
+    canvas.drawText(storeName.ifBlank { "بقالتي" }, rightX, 74f, titlePaint)
+    val address = if (prefs.getBoolean("print_address", true)) prefs.getString("store_address", "").orEmpty() else ""
+    val phone = if (prefs.getBoolean("print_phone", true)) prefs.getString("store_phone", "").orEmpty() else ""
+    val contact = listOfNotNull(address.takeIf { it.isNotBlank() }, phone.takeIf { it.isNotBlank() }?.let { "هاتف: $it" }).joinToString("  |  ")
+    if (contact.isNotBlank()) canvas.drawText(contact, rightX, 112f, subPaint)
+    canvas.drawText("كشف حساب: ${party.name}", rightX, 152f, subPaint)
+    canvas.drawText(SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date()), 48f, 152f, datePaint)
+
+    var y = 228f
+    val partyPaint = Paint().apply {
+        color = Color.parseColor("#0F172A"); textSize = 22f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD); textAlign = Paint.Align.RIGHT; isAntiAlias = true
+    }
+    val balPaint = Paint().apply {
+        color = Color.parseColor("#1E3A8A"); textSize = 23f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD); textAlign = Paint.Align.LEFT; isAntiAlias = true
+    }
+    canvas.drawText("العميل: ${party.name}${if (party.phone.isNotBlank()) " (${party.phone})" else ""}", width - 48f, y, partyPaint)
+    canvas.drawText("الرصيد: ${money(party.balance)}", 48f, y, balPaint)
+    y += 28f
+    canvas.drawLine(44f, y, width - 44f, y, dividerPaint)
+    y += 36f
+
+    val descPaint = Paint().apply { color = Color.parseColor("#0F172A"); textSize = 20f; textAlign = Paint.Align.RIGHT; isAntiAlias = true }
+    val amtPaint = Paint().apply { color = Color.parseColor("#334155"); textSize = 20f; textAlign = Paint.Align.LEFT; isAntiAlias = true }
+
+    if (entries.isEmpty()) {
+        canvas.drawText("لا توجد حركات مسجلة لهذا الحساب حتى الآن", width - 56f, y, descPaint)
+    } else {
+        entries.forEach { row ->
+            val label = runCatching { row.title }.getOrDefault(row.toString())
+            val amt = runCatching { money(row.amount) }.getOrDefault("")
+            canvas.drawText(label, width - 56f, y, descPaint)
+            if (amt.isNotBlank()) canvas.drawText(amt, 56f, y, amtPaint)
+            y += rowHeight.toFloat()
+            canvas.drawLine(52f, y - 16f, width - 52f, y - 16f, dividerPaint)
+        }
+    }
+
+    val footer = prefs.getString("receipt_footer", "شكراً لتعاملكم معنا").orEmpty().ifBlank { "شكراً لتعاملكم معنا" }
+    val footerPaint = Paint().apply { color = Color.parseColor("#475569"); textSize = 20f; textAlign = Paint.Align.CENTER; isAntiAlias = true }
+    canvas.drawText(footer, width / 2f, height - 44f, footerPaint)
+
+    return bitmap
+}
+
+private fun sendWhatsAppPartyStatementImage(
+    context: Context,
+    prefs: SharedPreferences,
+    db: BaqalatiDatabase,
+    storeName: String,
+    party: Party
+) {
+    runCatching {
+        val bmp = buildPartyStatementBitmap(context, prefs, db, storeName, party)
+        val dir = File(context.cacheDir, "statements").apply { mkdirs() }
+        val file = File(dir, "statement_${party.id}.png")
+        FileOutputStream(file).use { out ->
+            bmp.compress(Bitmap.CompressFormat.PNG, 96, out)
+            out.flush()
+        }
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "image/png"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val normalized = normalizePhoneForMessaging(party.phone)
+            if (normalized.isNotBlank()) {
+                putExtra("jid", "$normalized@s.whatsapp.net")
+            }
+        }
+        val whatsappPackages = listOf("com.whatsapp", "com.whatsapp.w4b")
+        val targetPkg = whatsappPackages.firstOrNull { pkg ->
+            runCatching { context.packageManager.getPackageInfo(pkg, 0) }.isSuccess
+        }
+        if (targetPkg != null) {
+            intent.`package` = targetPkg
+            context.startActivity(intent)
+        } else {
+            context.startActivity(Intent.createChooser(intent, "إرسال كشف الحساب عبر واتساب").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+        }
+    }.onFailure {
+        Toast.makeText(context, "تعذر إرسال صورة كشف الحساب: ${it.message}", Toast.LENGTH_LONG).show()
+    }
+}
+
+private fun printPartyStatementReceipt(
+    context: Context,
+    prefs: SharedPreferences,
+    db: BaqalatiDatabase,
+    storeName: String,
+    party: Party
+) {
+    runCatching {
+        val entries = runCatching { db.partyStatement(party.id) }.getOrDefault(emptyList())
+        val lines = entries.mapIndexed { i, e ->
+            val t = runCatching { e.title }.getOrDefault("حركة ${i + 1}")
+            val a = runCatching { e.amount }.getOrDefault(0.0)
+            InvoiceDraftLine(
+                productId = i.toLong() + 1L,
+                productName = t,
+                unit = "حركة",
+                qty = 1.0,
+                unitPrice = a,
+                unitFactor = 1.0
+            )
+        }.ifEmpty {
+            listOf(
+                InvoiceDraftLine(
+                    productId = 1L,
+                    productName = "رصيد الحساب",
+                    unit = "حساب",
+                    qty = 1.0,
+                    unitPrice = party.balance,
+                    unitFactor = 1.0
+                )
+            )
+        }
+        printMultiItemInvoiceReceipt(
+            context = context,
+            number = "STMT-${party.id}",
+            type = "SALE",
+            party = "${storeName.ifBlank { "بقالتي" }} — ${party.name}",
+            lines = lines,
+            paid = 0.0,
+            prefs = prefs,
+            currencyCode = prefs.getString("default_cash_currency", "YER") ?: "YER"
+        )
+    }.onFailure {
+        Toast.makeText(context, "تعذرت طباعة كشف الحساب: ${it.message}", Toast.LENGTH_LONG).show()
     }
 }
 
