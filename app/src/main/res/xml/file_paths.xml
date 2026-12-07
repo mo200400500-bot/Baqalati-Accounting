@@ -3,4 +3,10 @@
     <cache-path
         name="baqalati_invoice_images"
         path="invoices/" />
+    <cache-path
+        name="baqalati_statement_images"
+        path="statements/" />
+    <cache-path
+        name="baqalati_cache_root"
+        path="." />
 </paths>
