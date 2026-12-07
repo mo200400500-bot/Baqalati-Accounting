@@ -9,6 +9,11 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -73,10 +78,13 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.baqalati.accounting.license.LicenseScreen
 import com.journeyapps.barcodescanner.CaptureActivity
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
+import java.io.File
+import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -187,6 +195,18 @@ private val menuItems = listOf(
     MenuItem("النسخ الاحتياطي", "حفظ نسخة أو استعادة بيانات البقالة", "backup", "💾")
 )
 
+private data class PendingInvoiceNotification(
+    val phone: String = "",
+    val text: String = "",
+    val invoiceNumber: String = "",
+    val isSale: Boolean = true,
+    val partyName: String = "",
+    val lines: List<InvoiceDraftLine> = emptyList(),
+    val total: Double = 0.0,
+    val paid: Double = 0.0,
+    val currencyCode: String = "YER"
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BaqalatiApp(
@@ -197,6 +217,7 @@ fun BaqalatiApp(
     var screen by remember { mutableStateOf("home") }
     var lastNotifyPhone by remember { mutableStateOf("") }
     var lastNotifyText by remember { mutableStateOf("") }
+    var pendingInvoiceNotify by remember { mutableStateOf<PendingInvoiceNotification?>(null) }
     var revision by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf("") }
     var isLicensed by remember { mutableStateOf(isAppLicensed(context)) }
@@ -257,7 +278,32 @@ fun BaqalatiApp(
     fun triggerOperationFeedback(opTitle: String, opDetails: String, targetScreen: String = "home") {
         Toast.makeText(context, opDetails, Toast.LENGTH_SHORT).show()
         NotificationsHelper.notifyOperation(context, opTitle, opDetails)
-        if (lastNotifyPhone.isNotBlank() && lastNotifyText.isNotBlank()) {
+
+        // أولوية إشعار الواتساب بعد فواتير البيع أو الشراء (نصي أو صورة فاتورة)
+        val invNotify = pendingInvoiceNotify
+        if (invNotify != null) {
+            val waType = prefs.getString("whatsapp_invoice_type", "TEXT") ?: "TEXT"
+            if (waType == "IMAGE") {
+                sendWhatsAppInvoiceImage(
+                    context = context,
+                    storeName = storeName,
+                    invoiceNumber = invNotify.invoiceNumber,
+                    isSale = invNotify.isSale,
+                    partyName = invNotify.partyName,
+                    lines = invNotify.lines,
+                    total = invNotify.total,
+                    paid = invNotify.paid,
+                    currencyCode = invNotify.currencyCode,
+                    rawPhone = invNotify.phone,
+                    caption = invNotify.text
+                )
+            } else {
+                sendWhatsAppNotification(context, invNotify.phone, invNotify.text)
+            }
+            pendingInvoiceNotify = null
+            lastNotifyPhone = ""
+            lastNotifyText = ""
+        } else if (lastNotifyPhone.isNotBlank() && lastNotifyText.isNotBlank()) {
             when (prefs.getString("message_send_mode", "SMS")) {
                 "SMS" -> {
                     if (ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED) {
@@ -430,6 +476,7 @@ fun BaqalatiApp(
                     lastNotifyPhone = phoneVal
                     lastNotifyText = textVal
                 },
+                onSetPendingInvoiceNotify = { pendingInvoiceNotify = it },
                 onRefreshRevision = { revision++ },
                 modifier = Modifier.padding(padding),
                 onSaved = { text ->
@@ -617,7 +664,6 @@ private fun HomeScreen(
         }
     }
 }
-
 
 @Composable
 private fun MetricCard(
@@ -833,7 +879,9 @@ private fun SettingsScreen(
 
     var currency by remember { mutableStateOf(prefs.getString("currency_name", "ريال يمني").orEmpty()) }
     var defaultCashCurrency by remember { mutableStateOf(prefs.getString("default_cash_currency", "YER").orEmpty()) }
-    var sendMode by remember { mutableStateOf(prefs.getString("message_send_mode", "SMS").orEmpty()) }
+    var sendMode by remember { mutableStateOf(prefs.getString("message_send_mode", "WHATSAPP").orEmpty()) }
+    var whatsappInvoiceType by remember { mutableStateOf(prefs.getString("whatsapp_invoice_type", "TEXT").orEmpty()) }
+    var autoPrintInvoice by remember { mutableStateOf(prefs.getBoolean("auto_print_invoice", false)) }
     var sarRate by remember { mutableStateOf(prefs.getString("exchange_SAR", "140").orEmpty()) }
     var usdRate by remember { mutableStateOf(prefs.getString("exchange_USD", "530").orEmpty()) }
     var receiptFooter by remember { mutableStateOf(prefs.getString("receipt_footer", "شكراً لتعاملكم معنا").orEmpty()) }
@@ -870,12 +918,32 @@ private fun SettingsScreen(
         }
         Field("سعر صرف الريال السعودي مقابل اليمني", sarRate, { sarRate = it })
         Field("سعر صرف الدولار مقابل اليمني", usdRate, { usdRate = it })
-        Text("طريقة إرسال رسائل العملاء", fontWeight = FontWeight.Bold)
+
+        Text("نوع إشعار الواتساب بعد فواتير البيع والشراء", fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = whatsappInvoiceType == "TEXT",
+                onClick = { whatsappInvoiceType = "TEXT" },
+                label = { Text("إشعار نصي") }
+            )
+            FilterChip(
+                selected = whatsappInvoiceType == "IMAGE",
+                onClick = { whatsappInvoiceType = "IMAGE" },
+                label = { Text("صورة الفاتورة") }
+            )
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("طباعة الفاتورة تلقائياً بعد الحفظ (اختياري؛ الإيقاف يبقي الطباعة اختيارية)", modifier = Modifier.weight(1f))
+            Switch(checked = autoPrintInvoice, onCheckedChange = { autoPrintInvoice = it })
+        }
+
+        Text("طريقة إرسال رسائل العملاء الأخرى", fontWeight = FontWeight.Bold)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(selected = sendMode == "SMS", onClick = { sendMode = "SMS" }, label = { Text("SMS") })
             FilterChip(selected = sendMode == "WHATSAPP", onClick = { sendMode = "WHATSAPP" }, label = { Text("واتساب") })
         }
-        Text("إرسال SMS يتم بعد منح صلاحية الرسائل. واتساب يفتح المحادثة برسالة جاهزة ويتطلب ضغط إرسال من داخل واتساب.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("إشعار الواتساب بعد فواتير البيع والشراء له الأولوية مباشرة بعد حفظ الفاتورة، بينما تبقى الطباعة اختيارية ولا تعيق الإرسال.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Field("اسم العملة المعروض على الفواتير", currency, { currency = it })
         Field("عنوان فاتورة البيع", saleInvoiceTitle, { saleInvoiceTitle = it })
         Field("عنوان فاتورة الشراء", purchaseInvoiceTitle, { purchaseInvoiceTitle = it })
@@ -911,6 +979,8 @@ private fun SettingsScreen(
                         .putString("currency_name", currency.trim())
                         .putString("default_cash_currency", defaultCashCurrency)
                         .putString("message_send_mode", sendMode)
+                        .putString("whatsapp_invoice_type", whatsappInvoiceType)
+                        .putBoolean("auto_print_invoice", autoPrintInvoice)
                         .putString("exchange_SAR", sarRate.trim())
                         .putString("exchange_USD", usdRate.toDouble().toString())
                         .putString("receipt_footer", receiptFooter.trim())
@@ -1011,6 +1081,7 @@ private fun DataScreen(
     lastNotifyPhone: String,
     lastNotifyText: String,
     onUpdateNotify: (String, String) -> Unit,
+    onSetPendingInvoiceNotify: (PendingInvoiceNotification?) -> Unit,
     onRefreshRevision: () -> Unit,
     modifier: Modifier = Modifier,
     onSaved: (String) -> Unit
@@ -1057,6 +1128,7 @@ private fun DataScreen(
     var invoicePrice by remember(screen) { mutableStateOf("") }
     var invoiceLines by remember(screen) { mutableStateOf<List<InvoiceDraftLine>>(emptyList()) }
     var paid by remember(screen) { mutableStateOf("0") }
+    var printAfterSave by remember(screen) { mutableStateOf(settingsPrefs.getBoolean("auto_print_invoice", false)) }
     var invoiceCurrency by remember(screen) { mutableStateOf(settingsPrefs.getString("default_cash_currency", "YER").orEmpty().ifBlank { "YER" }) }
     fun changeInvoiceCurrency(nextCode: String) {
         if (nextCode == invoiceCurrency) return
@@ -1660,6 +1732,18 @@ private fun DataScreen(
                     Text("3. الدفع والترحيل", fontWeight = FontWeight.Bold)
                     Field("المدفوع الآن", paid, { paid = it })
 
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("طباعة الفاتورة بعد الحفظ (اختياري)", modifier = Modifier.weight(1f))
+                        Switch(checked = printAfterSave, onCheckedChange = { printAfterSave = it })
+                    }
+
+                    val activeWaType = settingsPrefs.getString("whatsapp_invoice_type", "TEXT") ?: "TEXT"
+                    Text(
+                        "إشعار الواتساب التلقائي بعد الفاتورة: ${if (activeWaType == "IMAGE") "صورة الفاتورة" else "إشعار نصي"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+
                     val effectiveLines = remember(invoiceLines, selectedProduct, invoiceQty, invoicePrice, selectedUnitName, selectedUnitFactor) {
                         val pendingLine = selectedProduct?.let { product ->
                             val q = invoiceQty.toDoubleOrNull() ?: 0.0
@@ -1730,9 +1814,23 @@ private fun DataScreen(
                             } else {
                                 "فاتورة شراء رقم $number\nالمورد: $partyName\nالأصناف: $itemsBrief\nالإجمالي: ${money(invTotal)} $invoiceCurrency\nالمدفوع: ${money(paidAmt)}\nالمتبقي: ${money(remAmt)}"
                             }
-                            if (custPhone.isNotBlank()) {
-                                onUpdateNotify(custPhone, notifyMsg)
-                            }
+
+                            // أولوية إشعار الواتساب بعد الفاتورة مباشرة
+                            onSetPendingInvoiceNotify(
+                                PendingInvoiceNotification(
+                                    phone = custPhone,
+                                    text = notifyMsg,
+                                    invoiceNumber = number,
+                                    isSale = isSale,
+                                    partyName = partyName,
+                                    lines = savedLines,
+                                    total = invTotal,
+                                    paid = paidAmt,
+                                    currencyCode = invoiceCurrency
+                                )
+                            )
+                            onUpdateNotify(custPhone, notifyMsg)
+
                             invoiceLines = emptyList()
                             selectedProduct = null
                             val opMsg = if (isSale) {
@@ -1740,23 +1838,30 @@ private fun DataScreen(
                             } else {
                                 "فاتورة شراء ($number) من المورد: $partyName بقيمة ${money(invTotal)} $invoiceCurrency"
                             }
-                            onSaved(opMsg)
-                            runCatching {
-                                printMultiItemInvoiceReceipt(
-                                    context = context,
-                                    number = number,
-                                    type = if (isSale) "SALE" else "PURCHASE",
-                                    party = partyName,
-                                    lines = savedLines,
-                                    paid = paidAmt,
-                                    prefs = prefs,
-                                    currencyCode = invoiceCurrency
-                                )
-                            }.onFailure {
-                                Toast.makeText(context, "تم ترحيل الفاتورة لكن تعذرت الطباعة: ${it.message}", Toast.LENGTH_LONG).show()
+
+                            // الطباعة اختيارية ولا تمنع أو تؤخر إشعار الواتساب
+                            if (printAfterSave) {
+                                runCatching {
+                                    printMultiItemInvoiceReceipt(
+                                        context = context,
+                                        number = number,
+                                        type = if (isSale) "SALE" else "PURCHASE",
+                                        party = partyName,
+                                        lines = savedLines,
+                                        paid = paidAmt,
+                                        prefs = prefs,
+                                        currencyCode = invoiceCurrency
+                                    )
+                                }.onFailure {
+                                    Toast.makeText(context, "تم ترحيل الفاتورة لكن تعذرت الطباعة: ${it.message}", Toast.LENGTH_LONG).show()
+                                }
                             }
+
+                            onSaved(opMsg)
                         }.onFailure { error = it.message ?: "تعذر إنشاء الفاتورة" }
-                    }, modifier = Modifier.fillMaxWidth()) { Text("حفظ وترحيل وطباعة الفاتورة") }
+                    }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (printAfterSave) "حفظ وترحيل وطباعة الفاتورة" else "حفظ وترحيل الفاتورة وإرسال الواتساب")
+                    }
                 }
 
                 "sales", "purchases" -> {
@@ -2089,16 +2194,138 @@ private fun normalizePhoneForMessaging(rawPhone: String): String {
     }
 }
 
+private fun buildInvoiceBitmap(
+    storeName: String,
+    invoiceNumber: String,
+    isSale: Boolean,
+    partyName: String,
+    lines: List<InvoiceDraftLine>,
+    total: Double,
+    paid: Double,
+    currencyCode: String
+): Bitmap {
+    val width = 720
+    val lineHeight = 36
+    val height = (360 + lines.size * (lineHeight * 2)).coerceAtLeast(520)
+    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    canvas.drawColor(Color.WHITE)
+
+    val titlePaint = Paint().apply {
+        color = Color.BLACK
+        textSize = 32f
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        isAntiAlias = true
+    }
+    val textPaint = Paint().apply {
+        color = Color.DKGRAY
+        textSize = 24f
+        isAntiAlias = true
+    }
+    val boldPaint = Paint().apply {
+        color = Color.BLACK
+        textSize = 26f
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        isAntiAlias = true
+    }
+
+    var y = 56f
+    canvas.drawText(storeName.ifBlank { "بقالتي" }, 40f, y, titlePaint)
+    y += 44f
+    val docTitle = if (isSale) "فاتورة مبيعات رقم: $invoiceNumber" else "فاتورة مشتريات رقم: $invoiceNumber"
+    canvas.drawText(docTitle, 40f, y, boldPaint)
+    y += 38f
+    canvas.drawText("${if (isSale) "العميل" else "المورد"}: $partyName", 40f, y, textPaint)
+    y += 44f
+
+    lines.forEachIndexed { idx, line ->
+        val sub = line.qty * line.unitPrice
+        canvas.drawText("${idx + 1}. ${line.productName} (${line.unit})", 40f, y, boldPaint)
+        y += 30f
+        canvas.drawText("الكمية: ${qtyText(line.qty)} × ${money(line.unitPrice)} = ${money(sub)} $currencyCode", 56f, y, textPaint)
+        y += 38f
+    }
+
+    y += 10f
+    val rem = (total - paid).coerceAtLeast(0.0)
+    canvas.drawText("الإجمالي: ${money(total)} $currencyCode", 40f, y, boldPaint)
+    y += 34f
+    canvas.drawText("المدفوع: ${money(paid)} $currencyCode", 40f, y, textPaint)
+    y += 34f
+    canvas.drawText("المتبقي: ${money(rem)} $currencyCode", 40f, y, boldPaint)
+
+    return bitmap
+}
+
+private fun sendWhatsAppInvoiceImage(
+    context: Context,
+    storeName: String,
+    invoiceNumber: String,
+    isSale: Boolean,
+    partyName: String,
+    lines: List<InvoiceDraftLine>,
+    total: Double,
+    paid: Double,
+    currencyCode: String,
+    rawPhone: String,
+    caption: String
+) {
+    runCatching {
+        val bmp = buildInvoiceBitmap(storeName, invoiceNumber, isSale, partyName, lines, total, paid, currencyCode)
+        val dir = File(context.cacheDir, "invoices").apply { mkdirs() }
+        val file = File(dir, "invoice_$invoiceNumber.png")
+        FileOutputStream(file).use { out ->
+            bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
+            out.flush()
+        }
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "image/png"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_TEXT, caption)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val normalized = normalizePhoneForMessaging(rawPhone)
+            if (normalized.isNotBlank()) {
+                putExtra("jid", "$normalized@s.whatsapp.net")
+            }
+        }
+        val whatsappPackages = listOf("com.whatsapp", "com.whatsapp.w4b")
+        val targetPkg = whatsappPackages.firstOrNull { pkg ->
+            runCatching { context.packageManager.getPackageInfo(pkg, 0) }.isSuccess
+        }
+        if (targetPkg != null) {
+            intent.`package` = targetPkg
+            context.startActivity(intent)
+        } else {
+            context.startActivity(Intent.createChooser(intent, "إرسال صورة الفاتورة عبر واتساب").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+        }
+    }.onFailure {
+        Toast.makeText(context, "تعذر إرسال صورة الفاتورة، سيتم إرسال النص: ${it.message}", Toast.LENGTH_LONG).show()
+        sendWhatsAppNotification(context, rawPhone, caption)
+    }
+}
+
 private fun sendWhatsAppNotification(context: Context, rawPhone: String, text: String) {
     val phone = normalizePhoneForMessaging(rawPhone)
-    if (phone.isBlank()) {
-        Toast.makeText(context, "لا يوجد رقم هاتف مسجل", Toast.LENGTH_SHORT).show()
-        return
+    val encodedText = Uri.encode(text)
+    val url = if (phone.isNotBlank()) {
+        "https://wa.me/$phone?text=$encodedText"
+    } else {
+        "https://wa.me/?text=$encodedText"
     }
-    val url = "https://wa.me/$phone?text=${Uri.encode(text)}"
     runCatching {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val whatsappPackages = listOf("com.whatsapp", "com.whatsapp.w4b")
+        val targetPkg = whatsappPackages.firstOrNull { pkg ->
+            runCatching { context.packageManager.getPackageInfo(pkg, 0) }.isSuccess
+        }
+        if (targetPkg != null) {
+            intent.`package` = targetPkg
+        }
         context.startActivity(intent)
     }.onFailure {
         Toast.makeText(context, "تعذر فتح واتساب", Toast.LENGTH_SHORT).show()
