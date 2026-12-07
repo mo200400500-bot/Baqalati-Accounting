@@ -279,13 +279,14 @@ fun BaqalatiApp(
         Toast.makeText(context, opDetails, Toast.LENGTH_SHORT).show()
         NotificationsHelper.notifyOperation(context, opTitle, opDetails)
 
-        // أولوية إشعار الواتساب بعد فواتير البيع أو الشراء (نصي أو صورة فاتورة)
+        // أولوية إشعار الواتساب بعد فواتير البيع أو الشراء (إشعار نصي أو صورة فاتورة أنيقة)
         val invNotify = pendingInvoiceNotify
         if (invNotify != null) {
             val waType = prefs.getString("whatsapp_invoice_type", "TEXT") ?: "TEXT"
             if (waType == "IMAGE") {
                 sendWhatsAppInvoiceImage(
                     context = context,
+                    prefs = prefs,
                     storeName = storeName,
                     invoiceNumber = invNotify.invoiceNumber,
                     isSale = invNotify.isSale,
@@ -294,8 +295,7 @@ fun BaqalatiApp(
                     total = invNotify.total,
                     paid = invNotify.paid,
                     currencyCode = invNotify.currencyCode,
-                    rawPhone = invNotify.phone,
-                    caption = invNotify.text
+                    rawPhone = invNotify.phone
                 )
             } else {
                 sendWhatsAppNotification(context, invNotify.phone, invNotify.text)
@@ -1815,7 +1815,6 @@ private fun DataScreen(
                                 "فاتورة شراء رقم $number\nالمورد: $partyName\nالأصناف: $itemsBrief\nالإجمالي: ${money(invTotal)} $invoiceCurrency\nالمدفوع: ${money(paidAmt)}\nالمتبقي: ${money(remAmt)}"
                             }
 
-                            // أولوية إشعار الواتساب بعد الفاتورة مباشرة
                             onSetPendingInvoiceNotify(
                                 PendingInvoiceNotification(
                                     phone = custPhone,
@@ -1839,7 +1838,6 @@ private fun DataScreen(
                                 "فاتورة شراء ($number) من المورد: $partyName بقيمة ${money(invTotal)} $invoiceCurrency"
                             }
 
-                            // الطباعة اختيارية ولا تمنع أو تؤخر إشعار الواتساب
                             if (printAfterSave) {
                                 runCatching {
                                     printMultiItemInvoiceReceipt(
@@ -2194,7 +2192,9 @@ private fun normalizePhoneForMessaging(rawPhone: String): String {
     }
 }
 
-private fun buildInvoiceBitmap(
+private fun buildStyledInvoiceBitmap(
+    context: Context,
+    prefs: SharedPreferences,
     storeName: String,
     invoiceNumber: String,
     isSale: Boolean,
@@ -2204,61 +2204,221 @@ private fun buildInvoiceBitmap(
     paid: Double,
     currencyCode: String
 ): Bitmap {
-    val width = 720
-    val lineHeight = 36
-    val height = (360 + lines.size * (lineHeight * 2)).coerceAtLeast(520)
+    val width = 820
+    val rowHeight = 68
+    val headerBlockHeight = 250
+    val summaryBlockHeight = 250
+    val height = (headerBlockHeight + (lines.size.coerceAtLeast(1) * rowHeight) + summaryBlockHeight).coerceAtLeast(680)
+
     val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
-    canvas.drawColor(Color.WHITE)
 
-    val titlePaint = Paint().apply {
-        color = Color.BLACK
+    canvas.drawColor(Color.parseColor("#F4F6F9"))
+
+    val cardPaint = Paint().apply {
+        color = Color.WHITE
+        isAntiAlias = true
+    }
+    val headerBgPaint = Paint().apply {
+        color = if (isSale) Color.parseColor("#14532D") else Color.parseColor("#1E3A8A")
+        isAntiAlias = true
+    }
+    val accentBgPaint = Paint().apply {
+        color = Color.parseColor("#F8FAFC")
+        isAntiAlias = true
+    }
+    val borderPaint = Paint().apply {
+        color = Color.parseColor("#E2E8F0")
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+        isAntiAlias = true
+    }
+    val dividerPaint = Paint().apply {
+        color = Color.parseColor("#E5E7EB")
+        strokeWidth = 1.5f
+        isAntiAlias = true
+    }
+
+    canvas.drawRoundRect(24f, 24f, width - 24f, height - 24f, 24f, 24f, cardPaint)
+    canvas.drawRoundRect(24f, 24f, width - 24f, height - 24f, 24f, 24f, borderPaint)
+
+    canvas.drawRoundRect(24f, 24f, width - 24f, 185f, 24f, 24f, headerBgPaint)
+    canvas.drawRect(24f, 145f, width - 24f, 185f, headerBgPaint)
+
+    val customLogo = StoreBranding.loadCustomLogoBitmap(context, prefs)
+    val logoSize = 84
+    if (customLogo != null) {
+        val scaledLogo = Bitmap.createScaledBitmap(customLogo, logoSize, logoSize, true)
+        canvas.drawBitmap(scaledLogo, width - 48f - logoSize, 46f, null)
+    }
+
+    val storeTitlePaint = Paint().apply {
+        color = Color.WHITE
         textSize = 32f
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        textAlign = Paint.Align.RIGHT
         isAntiAlias = true
     }
-    val textPaint = Paint().apply {
-        color = Color.DKGRAY
-        textSize = 24f
+    val subHeaderPaint = Paint().apply {
+        color = Color.parseColor("#E2E8F0")
+        textSize = 20f
+        textAlign = Paint.Align.RIGHT
         isAntiAlias = true
     }
-    val boldPaint = Paint().apply {
-        color = Color.BLACK
-        textSize = 26f
+
+    val titleRightX = if (customLogo != null) width - 148f else width - 48f
+    val displayStoreName = storeName.ifBlank { "بقالتي" }
+    canvas.drawText(displayStoreName, titleRightX, 74f, storeTitlePaint)
+
+    val address = if (prefs.getBoolean("print_address", true)) prefs.getString("store_address", "").orEmpty() else ""
+    val phone1 = if (prefs.getBoolean("print_phone", true)) prefs.getString("store_phone", "").orEmpty() else ""
+    val contactLine = listOfNotNull(
+        address.takeIf { it.isNotBlank() },
+        phone1.takeIf { it.isNotBlank() }?.let { "هاتف: $it" }
+    ).joinToString("  |  ")
+    if (contactLine.isNotBlank()) {
+        canvas.drawText(contactLine, titleRightX, 112f, subHeaderPaint)
+    }
+
+    val nowStamp = SimpleDateFormat("yyyy-MM-dd  HH:mm", Locale.US).format(Date())
+    val docTypeLabel = if (isSale) {
+        prefs.getString("invoice_title_sale", "فاتورة مبيعات").orEmpty().ifBlank { "فاتورة مبيعات" }
+    } else {
+        prefs.getString("invoice_title_purchase", "فاتورة مشتريات").orEmpty().ifBlank { "فاتورة مشتريات" }
+    }
+    canvas.drawText("$docTypeLabel #$invoiceNumber", titleRightX, 152f, subHeaderPaint)
+
+    val datePaint = Paint().apply {
+        color = Color.WHITE
+        textSize = 19f
+        textAlign = Paint.Align.LEFT
+        isAntiAlias = true
+    }
+    canvas.drawText(nowStamp, 48f, 152f, datePaint)
+
+    var y = 224f
+    val partyLabelPaint = Paint().apply {
+        color = Color.parseColor("#0F172A")
+        textSize = 23f
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        textAlign = Paint.Align.RIGHT
+        isAntiAlias = true
+    }
+    val partyTitle = if (isSale) "العميل: $partyName" else "المورد: $partyName"
+    canvas.drawText(partyTitle, width - 48f, y, partyLabelPaint)
+
+    val currencyBadgePaint = Paint().apply {
+        color = Color.parseColor("#334155")
+        textSize = 21f
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        textAlign = Paint.Align.LEFT
+        isAntiAlias = true
+    }
+    canvas.drawText("العملة: $currencyCode", 48f, y, currencyBadgePaint)
+
+    y += 22f
+    canvas.drawLine(44f, y, width - 44f, y, dividerPaint)
+    y += 32f
+
+    canvas.drawRoundRect(44f, y - 24f, width - 44f, y + 18f, 10f, 10f, accentBgPaint)
+    val tableHeaderRight = Paint().apply {
+        color = Color.parseColor("#1E293B")
+        textSize = 20f
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        textAlign = Paint.Align.RIGHT
+        isAntiAlias = true
+    }
+    val tableHeaderLeft = Paint().apply {
+        color = Color.parseColor("#1E293B")
+        textSize = 20f
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        textAlign = Paint.Align.LEFT
+        isAntiAlias = true
+    }
+    canvas.drawText("الصنف والوحدة", width - 60f, y + 4f, tableHeaderRight)
+    canvas.drawText("الإجمالي", 60f, y + 4f, tableHeaderLeft)
+    y += 42f
+
+    val itemNamePaint = Paint().apply {
+        color = Color.parseColor("#0F172A")
+        textSize = 22f
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        textAlign = Paint.Align.RIGHT
+        isAntiAlias = true
+    }
+    val itemSubPaint = Paint().apply {
+        color = Color.parseColor("#64748B")
+        textSize = 19f
+        textAlign = Paint.Align.RIGHT
+        isAntiAlias = true
+    }
+    val itemTotalPaint = Paint().apply {
+        color = Color.parseColor("#0F172A")
+        textSize = 22f
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        textAlign = Paint.Align.LEFT
         isAntiAlias = true
     }
 
-    var y = 56f
-    canvas.drawText(storeName.ifBlank { "بقالتي" }, 40f, y, titlePaint)
-    y += 44f
-    val docTitle = if (isSale) "فاتورة مبيعات رقم: $invoiceNumber" else "فاتورة مشتريات رقم: $invoiceNumber"
-    canvas.drawText(docTitle, 40f, y, boldPaint)
-    y += 38f
-    canvas.drawText("${if (isSale) "العميل" else "المورد"}: $partyName", 40f, y, textPaint)
-    y += 44f
-
-    lines.forEachIndexed { idx, line ->
-        val sub = line.qty * line.unitPrice
-        canvas.drawText("${idx + 1}. ${line.productName} (${line.unit})", 40f, y, boldPaint)
-        y += 30f
-        canvas.drawText("الكمية: ${qtyText(line.qty)} × ${money(line.unitPrice)} = ${money(sub)} $currencyCode", 56f, y, textPaint)
-        y += 38f
+    lines.forEach { line ->
+        val subTotal = line.qty * line.unitPrice
+        canvas.drawText("${line.productName} (${line.unit})", width - 60f, y, itemNamePaint)
+        canvas.drawText("${qtyText(line.qty)} × ${money(line.unitPrice)}", width - 60f, y + 26f, itemSubPaint)
+        canvas.drawText("${money(subTotal)} $currencyCode", 60f, y + 10f, itemTotalPaint)
+        y += 56f
+        canvas.drawLine(56f, y - 10f, width - 56f, y - 10f, dividerPaint)
     }
 
-    y += 10f
+    y += 14f
     val rem = (total - paid).coerceAtLeast(0.0)
-    canvas.drawText("الإجمالي: ${money(total)} $currencyCode", 40f, y, boldPaint)
-    y += 34f
-    canvas.drawText("المدفوع: ${money(paid)} $currencyCode", 40f, y, textPaint)
-    y += 34f
-    canvas.drawText("المتبقي: ${money(rem)} $currencyCode", 40f, y, boldPaint)
+    canvas.drawRoundRect(44f, y - 10f, width - 44f, y + 132f, 16f, 16f, accentBgPaint)
+    canvas.drawRoundRect(44f, y - 10f, width - 44f, y + 132f, 16f, 16f, borderPaint)
+
+    val summaryLabelPaint = Paint().apply {
+        color = Color.parseColor("#334155")
+        textSize = 22f
+        textAlign = Paint.Align.RIGHT
+        isAntiAlias = true
+    }
+    val summaryValuePaint = Paint().apply {
+        color = Color.parseColor("#0F172A")
+        textSize = 22f
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        textAlign = Paint.Align.LEFT
+        isAntiAlias = true
+    }
+    val totalValuePaint = Paint().apply {
+        color = Color.parseColor("#14532D")
+        textSize = 25f
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        textAlign = Paint.Align.LEFT
+        isAntiAlias = true
+    }
+
+    canvas.drawText("الإجمالي الكلي", width - 64f, y + 26f, partyLabelPaint)
+    canvas.drawText("${money(total)} $currencyCode", 64f, y + 26f, totalValuePaint)
+
+    canvas.drawText("المدفوع", width - 64f, y + 64f, summaryLabelPaint)
+    canvas.drawText("${money(paid)} $currencyCode", 64f, y + 64f, summaryValuePaint)
+
+    canvas.drawText("المتبقي", width - 64f, y + 102f, summaryLabelPaint)
+    canvas.drawText("${money(rem)} $currencyCode", 64f, y + 102f, summaryValuePaint)
+
+    val footerText = prefs.getString("receipt_footer", "شكراً لتعاملكم معنا").orEmpty().ifBlank { "شكراً لتعاملكم معنا" }
+    val footerPaint = Paint().apply {
+        color = Color.parseColor("#475569")
+        textSize = 20f
+        textAlign = Paint.Align.CENTER
+        isAntiAlias = true
+    }
+    canvas.drawText(footerText, width / 2f, height - 46f, footerPaint)
 
     return bitmap
 }
 
 private fun sendWhatsAppInvoiceImage(
     context: Context,
+    prefs: SharedPreferences,
     storeName: String,
     invoiceNumber: String,
     isSale: Boolean,
@@ -2267,22 +2427,31 @@ private fun sendWhatsAppInvoiceImage(
     total: Double,
     paid: Double,
     currencyCode: String,
-    rawPhone: String,
-    caption: String
+    rawPhone: String
 ) {
     runCatching {
-        val bmp = buildInvoiceBitmap(storeName, invoiceNumber, isSale, partyName, lines, total, paid, currencyCode)
+        val bmp = buildStyledInvoiceBitmap(
+            context = context,
+            prefs = prefs,
+            storeName = storeName,
+            invoiceNumber = invoiceNumber,
+            isSale = isSale,
+            partyName = partyName,
+            lines = lines,
+            total = total,
+            paid = paid,
+            currencyCode = currencyCode
+        )
         val dir = File(context.cacheDir, "invoices").apply { mkdirs() }
         val file = File(dir, "invoice_$invoiceNumber.png")
         FileOutputStream(file).use { out ->
-            bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
+            bmp.compress(Bitmap.CompressFormat.PNG, 96, out)
             out.flush()
         }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "image/png"
             putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_TEXT, caption)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             val normalized = normalizePhoneForMessaging(rawPhone)
@@ -2303,8 +2472,7 @@ private fun sendWhatsAppInvoiceImage(
             })
         }
     }.onFailure {
-        Toast.makeText(context, "تعذر إرسال صورة الفاتورة، سيتم إرسال النص: ${it.message}", Toast.LENGTH_LONG).show()
-        sendWhatsAppNotification(context, rawPhone, caption)
+        Toast.makeText(context, "تعذر إرسال صورة الفاتورة: ${it.message}", Toast.LENGTH_LONG).show()
     }
 }
 
