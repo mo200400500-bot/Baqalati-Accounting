@@ -22,8 +22,8 @@ android {
         applicationId = "com.baqalati.accounting"
         minSdk = 24
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.5.1-alpha"
+        versionCode = 8
+        versionName = "0.7.0-alpha"
     }
 
     buildTypes {
@@ -55,6 +55,7 @@ android {
 
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
 

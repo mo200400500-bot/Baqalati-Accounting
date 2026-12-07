@@ -94,51 +94,9 @@ private const val MAIN_LICENSE_PREFS = "baqalati_license_prefs"
 private const val MAIN_KEY_LICENSE = "saved_license_key"
 private const val MAIN_KEY_FREE_OPS = "free_operations_used"
 private const val FREE_OPERATIONS_LIMIT = 5
-private const val MAIN_LICENSE_SALT = "St@rN3t_B@q@l@ti_98xK2#mP7vL4zQ"
-
-private fun mainSha256(input: String): String {
-    val bytes = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
-    return bytes.joinToString("") { "%02x".format(it) }
-}
-
-private fun getMainDeviceId(context: Context): String {
-    val rawId = Settings.Secure.getString(
-        context.contentResolver,
-        Settings.Secure.ANDROID_ID
-    ) ?: "UNKNOWN_DEVICE"
-    return mainSha256("$rawId|$MAIN_LICENSE_SALT").take(8).uppercase(Locale.US)
-}
-
-private fun validateLicenseCodeDetailed(code: String, deviceId: String): Pair<Boolean, Long?> {
-    val saved = code.trim().uppercase(Locale.US)
-    if (saved.isBlank()) return false to null
-
-    val parts = saved.split("-")
-    if (parts.size != 4 || parts[0] != "LIC") return false to null
-    if (parts[1] != deviceId) return false to null
-
-    val expiryMillis = if (parts[2] == "PERM") {
-        0L
-    } else {
-        parts[2].toLongOrNull() ?: return false to null
-    }
-
-    val expectedSig = mainSha256("${parts[1]}|$expiryMillis|$MAIN_LICENSE_SALT")
-        .take(6)
-        .uppercase(Locale.US)
-    if (parts[3] != expectedSig) return false to null
-
-    if (expiryMillis > 0L && System.currentTimeMillis() > expiryMillis) {
-        return false to expiryMillis
-    }
-    return true to if (expiryMillis > 0L) expiryMillis else null
-}
-
 private fun isAppLicensed(context: Context): Boolean {
-    val prefs = context.getSharedPreferences(MAIN_LICENSE_PREFS, Context.MODE_PRIVATE)
-    val saved = prefs.getString(MAIN_KEY_LICENSE, null).orEmpty()
-    val deviceId = getMainDeviceId(context)
-    return validateLicenseCodeDetailed(saved, deviceId).first
+    return com.baqalati.accounting.license.LicenseManager(context)
+        .checkLicenseStatus().isValid
 }
 
 private fun getFreeOperationsUsed(context: Context): Int {
@@ -192,6 +150,7 @@ private val menuItems = listOf(
     MenuItem("التقارير التفصيلية", "فواتير المبيعات والمشتريات وكشف الحساب والمصروفات", "reports", "📊"),
     MenuItem("بيانات وشعار البقالة", "اختيار اسم وشعار المحل وبيانات التواصل", "store", "🏪"),
     MenuItem("الإعدادات", "العملة وتنسيق الفواتير والترخيص", "settings", "⚙️"),
+    MenuItem("الإقفال السنوي", "حفظ ملخص وإقفال رقابي للسنة المالية", "annual_close", "🔒"),
     MenuItem("النسخ الاحتياطي", "حفظ نسخة أو استعادة بيانات البقالة", "backup", "💾")
 )
 
@@ -239,7 +198,7 @@ fun BaqalatiApp(
                 manager.sendMultipartTextMessage(normalized, null, parts, null, null)
                 Toast.makeText(context, "تم إرسال الرسالة النصية تلقائياً", Toast.LENGTH_SHORT).show()
             }.onFailure {
-                Toast.makeText(context, "تعذر إرسال SMS: ${it.message}", Toast.LENGTH_LONG).show()
+                showCenteredError(context, "تعذر إرسال SMS: ${it.message}")
             }
         }
         lastNotifyPhone = ""
@@ -310,7 +269,7 @@ fun BaqalatiApp(
                             val manager = SmsManager.getDefault()
                             val normalized = normalizePhoneForMessaging(lastNotifyPhone)
                             manager.sendMultipartTextMessage(normalized, null, manager.divideMessage(lastNotifyText), null, null)
-                        }.onFailure { Toast.makeText(context, "تعذر إرسال SMS: ${it.message}", Toast.LENGTH_LONG).show() }
+                        }.onFailure { showCenteredError(context, "تعذر إرسال SMS: ${it.message}") }
                         lastNotifyPhone = ""; lastNotifyText = ""
                     } else {
                         smsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
@@ -455,6 +414,11 @@ fun BaqalatiApp(
                 onSaved = { text ->
                     triggerOperationFeedback("تحديث الإعدادات", text, "home")
                 }
+            )
+        } else if (screen == "annual_close") {
+            AnnualClosingScreen(
+                db = db,
+                onSaved = { text -> triggerOperationFeedback("الإقفال السنوي", text, "home") }
             )
         } else if (screen == "backup") {
             BackupScreen(
@@ -834,9 +798,7 @@ private fun StoreProfileScreen(
         Field("رقم الهاتف", phone, { phone = it })
         Field("رقم هاتف إضافي", phone2, { phone2 = it })
 
-        if (error.isNotBlank()) {
-            Text(error, color = MaterialTheme.colorScheme.error)
-        }
+        if (error.isNotBlank()) CenteredErrorDialog(error) { error = "" }
 
         Button(
             onClick = {
@@ -873,8 +835,8 @@ private fun SettingsScreen(
     onSaved: (String) -> Unit
 ) {
     val context = LocalContext.current
-    val licensePrefs = remember { context.getSharedPreferences(MAIN_LICENSE_PREFS, Context.MODE_PRIVATE) }
-    val deviceId = remember { getMainDeviceId(context) }
+    val licenseManager = remember { com.baqalati.accounting.license.LicenseManager(context) }
+    val deviceId = remember { licenseManager.getDeviceId() }
 
     var currency by remember { mutableStateOf(prefs.getString("currency_name", "ريال يمني").orEmpty()) }
     var defaultCashCurrency by remember { mutableStateOf(prefs.getString("default_cash_currency", "YER").orEmpty()) }
@@ -887,6 +849,8 @@ private fun SettingsScreen(
     var saleInvoiceTitle by remember { mutableStateOf(prefs.getString("invoice_title_sale", "فاتورة مبيعات").orEmpty()) }
     var purchaseInvoiceTitle by remember { mutableStateOf(prefs.getString("invoice_title_purchase", "فاتورة مشتريات").orEmpty()) }
     var paperSize by remember { mutableStateOf(prefs.getString("paper_size", "A4").orEmpty()) }
+    var fiscalStartMonth by remember { mutableStateOf(prefs.getInt("fiscal_start_month", 1).toString()) }
+    var fiscalStartDay by remember { mutableStateOf(prefs.getInt("fiscal_start_day", 1).toString()) }
     var showAddress by remember { mutableStateOf(prefs.getBoolean("print_address", true)) }
     var showPhone by remember { mutableStateOf(prefs.getBoolean("print_phone", true)) }
     var error by remember { mutableStateOf("") }
@@ -917,6 +881,13 @@ private fun SettingsScreen(
         }
         Field("سعر صرف الريال السعودي مقابل اليمني", sarRate, { sarRate = it })
         Field("سعر صرف الدولار مقابل اليمني", usdRate, { usdRate = it })
+
+        Text("بداية السنة المالية للتقارير والإقفال", fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedTextField(value = fiscalStartMonth, onValueChange = { fiscalStartMonth = it }, label = { Text("الشهر (1-12)") }, modifier = Modifier.weight(1f), singleLine = true)
+            OutlinedTextField(value = fiscalStartDay, onValueChange = { fiscalStartDay = it }, label = { Text("اليوم (1-28)") }, modifier = Modifier.weight(1f), singleLine = true)
+        }
+        Text("الافتراضي 1 يناير. غيّر الشهر واليوم إذا كانت سنتك المالية تبدأ في تاريخ آخر.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
         Text("نوع إشعار الواتساب بعد فواتير البيع والشراء", fontWeight = FontWeight.Bold)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -961,9 +932,7 @@ private fun SettingsScreen(
             Switch(checked = showPhone, onCheckedChange = { showPhone = it })
         }
 
-        if (error.isNotBlank()) {
-            Text(error, color = MaterialTheme.colorScheme.error)
-        }
+        if (error.isNotBlank()) CenteredErrorDialog(error) { error = "" }
 
         Button(
             onClick = {
@@ -971,6 +940,8 @@ private fun SettingsScreen(
                     error = "يرجى إدخال اسم عملة الأساس"
                 } else if ((sarRate.toDoubleOrNull() ?: 0.0) <= 0 || (usdRate.toDoubleOrNull() ?: 0.0) <= 0) {
                     error = "أسعار الصرف يجب أن تكون أرقاماً موجبة وأكبر من صفر"
+                } else if ((fiscalStartMonth.toIntOrNull() ?: 0) !in 1..12 || (fiscalStartDay.toIntOrNull() ?: 0) !in 1..28) {
+                    error = "بداية السنة المالية: الشهر من 1 إلى 12 واليوم من 1 إلى 28"
                 } else {
                     db.updateCurrencyRate("SAR", sarRate.toDouble())
                     db.updateCurrencyRate("USD", usdRate.toDouble())
@@ -988,6 +959,8 @@ private fun SettingsScreen(
                         .putString("paper_size", paperSize)
                         .putBoolean("print_address", showAddress)
                         .putBoolean("print_phone", showPhone)
+                        .putInt("fiscal_start_month", fiscalStartMonth.toInt())
+                        .putInt("fiscal_start_day", fiscalStartDay.toInt())
                         .apply()
                     error = ""
                     onSaved("تم حفظ الإعدادات بنجاح")
@@ -1024,23 +997,25 @@ private fun SettingsScreen(
                     Field("مفتاح الترخيص", licenseInput, { licenseInput = it })
                     Button(
                         onClick = {
-                            val trimmed = licenseInput.trim().uppercase(Locale.US)
-                            val (ok, exp) = validateLicenseCodeDetailed(trimmed, deviceId)
-                            if (ok) {
-                                licensePrefs.edit().putString(MAIN_KEY_LICENSE, trimmed).apply()
-                                val expText = exp?.let {
+                            val trimmed = licenseInput.trim()
+                            val licenseStatus = licenseManager.activateLicense(trimmed)
+
+                            if (licenseStatus.isValid) {
+                                val expText = licenseStatus.expiresAtMillis?.let {
                                     val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
                                     " (ينتهي في: ${sdf.format(Date(it))})"
                                 } ?: " (دائم)"
+
                                 licenseFeedback = "تم تفعيل الترخيص بنجاح$expText"
-                                Toast.makeText(context, licenseFeedback, Toast.LENGTH_LONG).show()
+                                Toast.makeText(
+                                    context,
+                                    licenseFeedback,
+                                    Toast.LENGTH_LONG
+                                ).show()
                                 onLicenseUpdated()
                             } else {
-                                licenseFeedback = if (exp != null) {
-                                    "انتهت صلاحية الترخيص"
-                                } else {
-                                    "مفتاح الترخيص غير صحيح أو غير مطابق لهذا الجهاز"
-                                }
+                                licenseFeedback = licenseStatus.message
+                                showCenteredError(context, licenseFeedback)
                             }
                         },
                         modifier = Modifier.fillMaxWidth()
@@ -1056,6 +1031,10 @@ private fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = if (isLicensed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                OutlinedButton(
+                    onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:771610510"))) }.onFailure { showCenteredError(context, "تعذر فتح تطبيق الاتصال") } },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("التواصل مع مسؤول الترخيص: 771610510") }
             }
         }
     }
@@ -1249,7 +1228,7 @@ private fun DataScreen(
             modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+            if (error.isNotBlank()) CenteredErrorDialog(error) { error = "" }
             if (successMessage.isNotBlank()) Text(successMessage, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
 
             when (screen) {
@@ -1887,7 +1866,7 @@ private fun DataScreen(
                                         currencyCode = invoiceCurrency
                                     )
                                 }.onFailure {
-                                    Toast.makeText(context, "تم ترحيل الفاتورة لكن تعذرت الطباعة: ${it.message}", Toast.LENGTH_LONG).show()
+                                    showCenteredError(context, "تم ترحيل الفاتورة لكن تعذرت الطباعة: ${it.message}")
                                 }
                             }
 
@@ -2409,7 +2388,7 @@ private fun sendWhatsAppPartyStatementImage(
             })
         }
     }.onFailure {
-        Toast.makeText(context, "تعذر إرسال صورة كشف الحساب: ${it.message}", Toast.LENGTH_LONG).show()
+        showCenteredError(context, "تعذر إرسال صورة كشف الحساب: ${it.message}")
     }
 }
 
@@ -2455,7 +2434,7 @@ private fun printPartyStatementReceipt(
             currencyCode = prefs.getString("default_cash_currency", "YER") ?: "YER"
         )
     }.onFailure {
-        Toast.makeText(context, "تعذرت طباعة كشف الحساب: ${it.message}", Toast.LENGTH_LONG).show()
+        showCenteredError(context, "تعذرت طباعة كشف الحساب: ${it.message}")
     }
 }
 
@@ -2787,7 +2766,7 @@ private fun sendWhatsAppInvoiceImage(
             })
         }
     }.onFailure {
-        Toast.makeText(context, "تعذر إرسال صورة الفاتورة: ${it.message}", Toast.LENGTH_LONG).show()
+        showCenteredError(context, "تعذر إرسال صورة الفاتورة: ${it.message}")
     }
 }
 
@@ -2811,14 +2790,14 @@ private fun sendWhatsAppNotification(context: Context, rawPhone: String, text: S
         }
         context.startActivity(intent)
     }.onFailure {
-        Toast.makeText(context, "تعذر فتح واتساب", Toast.LENGTH_SHORT).show()
+        showCenteredError(context, "تعذر فتح واتساب")
     }
 }
 
 private fun sendSmsNotification(context: Context, rawPhone: String, text: String) {
     val digits = rawPhone.filter { it.isDigit() || it == '+' }
     if (digits.isBlank()) {
-        Toast.makeText(context, "لا يوجد رقم هاتف مسجل", Toast.LENGTH_SHORT).show()
+        showCenteredError(context, "لا يوجد رقم هاتف مسجل")
         return
     }
     runCatching {
@@ -2827,6 +2806,6 @@ private fun sendSmsNotification(context: Context, rawPhone: String, text: String
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
     }.onFailure {
-        Toast.makeText(context, "تعذر فتح تطبيق الرسائل النصية", Toast.LENGTH_SHORT).show()
+        showCenteredError(context, "تعذر فتح تطبيق الرسائل النصية")
     }
 }

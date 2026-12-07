@@ -4,7 +4,7 @@
 
 ## التقنية
 - Kotlin وJetpack Compose.
-- SQLite عبر `SQLiteOpenHelper`، مخطط قاعدة البيانات الإصدار 6.
+- SQLite عبر `SQLiteOpenHelper`، مخطط قاعدة البيانات الإصدار 8.
 - GitHub Actions لبناء APK باستخدام Java 17 وGradle 8.11.1.
 
 ## الوظائف في مصدر 0.5.0-alpha
@@ -34,3 +34,7 @@
 
 ## البناء
 GitHub Actions يبني `app/build/outputs/apk/debug/app-debug.apk` ويرفع Artifact باسم `Baqalati-debug-apk` عند push إلى `development`.
+
+
+## الإصدار 0.7.0-alpha
+يتضمن المصدر المحدّث إعداد بداية السنة المالية، ملخص إقفال سنوي غير هدّام، وحفظ أرصدة افتتاحية مرجعية للسنة التالية حسب الصندوق والعملاء والموردين والمخزون، وجدولة نسخ احتياطي يومي محلي مع وجهة SAF اختيارية، ورقم اتصال الترخيص. الأرصدة الافتتاحية سجل مرجعي ولا تُرحّل كقيود مكررة لأن الدفتر الحالي تراكمي. Google Drive يعمل عبر مزود ملفات Android إذا كان متاحاً على الجهاز، وليس عبر API مباشر. راجع `docs/IMPLEMENTATION_STATUS_AR.md` قبل الاعتماد.

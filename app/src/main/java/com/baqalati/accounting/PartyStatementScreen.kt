@@ -42,10 +42,22 @@ fun PartyStatementScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var fromDate by remember(party.id) { mutableStateOf("") }
-    var toDate by remember(party.id) { mutableStateOf("") }
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("baqalati_settings", Context.MODE_PRIVATE) }
+    val defaultPeriod = remember {
+        val todayCal = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val month = prefs.getInt("fiscal_start_month", 1).coerceIn(1, 12)
+        val day = prefs.getInt("fiscal_start_day", 1).coerceIn(1, 28)
+        val start = (todayCal.clone() as java.util.Calendar).apply {
+            set(java.util.Calendar.MONTH, month - 1); set(java.util.Calendar.DAY_OF_MONTH, day)
+            if (after(todayCal)) add(java.util.Calendar.YEAR, -1)
+        }
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(start.time) to SimpleDateFormat("yyyy-MM-dd", Locale.US).format(todayCal.time)
+    }
+    var fromDate by remember(party.id) { mutableStateOf(defaultPeriod.first) }
+    var toDate by remember(party.id) { mutableStateOf(defaultPeriod.second) }
     val storeName = StoreBranding.getStoreName(prefs)
     val customBitmap = remember { StoreBranding.loadCustomLogoBitmap(context, prefs) }
     val showFallbackLogo = StoreBranding.useDefaultLogoFallback(prefs)
@@ -207,7 +219,7 @@ fun PartyStatementScreen(
                             i.putExtra("sms_body", summaryMsg)
                             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             context.startActivity(i)
-                        }.onFailure { Toast.makeText(context, "تعذر فتح الرسائل", Toast.LENGTH_SHORT).show() }
+                        }.onFailure { showCenteredError(context, "تعذر فتح الرسائل") }
                     },
                     modifier = Modifier.weight(1f)
                 ) { Text("إرسال الكشف SMS") }
@@ -428,7 +440,7 @@ private fun sendStatementImageViaWhatsApp(
             })
         }
     }.onFailure {
-        Toast.makeText(context, "تعذر إرسال صورة كشف الحساب: ${it.message}", Toast.LENGTH_LONG).show()
+        showCenteredError(context, "تعذر إرسال صورة كشف الحساب: ${it.message}")
     }
 }
 

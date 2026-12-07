@@ -20,7 +20,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,6 +44,23 @@ fun BackupScreen(
     val context = LocalContext.current
     var error by remember { mutableStateOf("") }
     var restoreUri by remember { mutableStateOf<Uri?>(null) }
+    val settings = remember { context.getSharedPreferences("baqalati_settings", android.content.Context.MODE_PRIVATE) }
+    var autoBackup by remember { mutableStateOf(settings.getBoolean("automatic_backup_enabled", false)) }
+    var backupTime by remember { mutableStateOf(settings.getString("automatic_backup_time", "02:00") ?: "02:00") }
+    var backupFolder by remember { mutableStateOf(settings.getString("automatic_backup_tree_uri", null).orEmpty()) }
+    val folderLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            }.onSuccess {
+                backupFolder = uri.toString()
+                settings.edit().putString("automatic_backup_tree_uri", backupFolder).apply()
+                error = ""
+            }.onFailure {
+                error = "تعذر حفظ إذن الوصول إلى المجلد المختار: ${it.message ?: "تحقق من صلاحيات مزود الملفات"}"
+            }
+        }
+    }
     val backupLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/zip")
     ) { uri ->
@@ -57,6 +76,12 @@ fun BackupScreen(
     val restoreLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri -> restoreUri = uri }
+
+    LaunchedEffect(autoBackup, backupTime) {
+        if (autoBackup && backupTime.matches(Regex("([01][0-9]|2[0-3]):[0-5][0-9]"))) {
+            AutomaticBackupWorker.scheduleNext(context, backupTime)
+        }
+    }
 
     Column(
         modifier = modifier.padding(16.dp),
@@ -75,9 +100,37 @@ fun BackupScreen(
             onClick = { restoreLauncher.launch(arrayOf("application/zip", "application/octet-stream")) },
             modifier = Modifier.fillMaxWidth()
         ) { Text("استعادة نسخة احتياطية") }
+        HorizontalDivider()
+        Text("النسخ الاحتياطي التلقائي اليومي", fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+            Text("تفعيل النسخ اليومي")
+            Switch(checked = autoBackup, onCheckedChange = { enabled ->
+                autoBackup = enabled
+                settings.edit().putBoolean("automatic_backup_enabled", enabled).apply()
+                if (enabled) AutomaticBackupWorker.scheduleNext(context, backupTime) else AutomaticBackupWorker.cancel(context)
+            })
+        }
+        OutlinedTextField(value = backupTime, onValueChange = { value ->
+            if (value.length <= 5 && value.matches(Regex("[0-9:]*"))) backupTime = value
+        }, label = { Text("وقت النسخ اليومي (HH:mm)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        OutlinedButton(onClick = {
+            if (backupTime.matches(Regex("([01][0-9]|2[0-3]):[0-5][0-9]"))) {
+                settings.edit().putString("automatic_backup_time", backupTime).apply()
+                if (autoBackup) AutomaticBackupWorker.scheduleNext(context, backupTime)
+                error = ""
+            } else error = "أدخل الوقت بصيغة 24 ساعة مثل 02:30"
+        }, modifier = Modifier.fillMaxWidth()) { Text("حفظ وقت النسخ") }
+        OutlinedButton(onClick = { folderLauncher.launch(null) }, modifier = Modifier.fillMaxWidth()) { Text("اختيار مجلد خارجي أو Google Drive") }
+        Text(if (backupFolder.isBlank()) "لم يتم اختيار مجلد خارجي؛ سيُحفظ النسخ تلقائياً داخل مساحة التطبيق." else "تم اختيار وجهة خارجية/سحابية للنسخ التلقائي.", style = MaterialTheme.typography.bodySmall)
+        Text("النسخ المحلي اليومي محفوظ داخل مساحة التطبيق الخاصة. اختيار مجلد من مزود الملفات يسمح باستخدام ذاكرة خارجية أو Google Drive إذا كان ظاهراً ضمن مزودي الملفات على الهاتف.", style = MaterialTheme.typography.bodySmall)
         Text("تنبيه: الاستعادة تستبدل بيانات التطبيق الحالية بالبيانات الموجودة في النسخة المختارة.", color = MaterialTheme.colorScheme.error)
-        if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
     }
+
+    if (error.isNotBlank()) AlertDialog(
+        onDismissRequest = { error = "" },
+        title = { Text("تنبيه") }, text = { Text(error) },
+        confirmButton = { TextButton(onClick = { error = "" }) { Text("حسناً") } }
+    )
 
     if (restoreUri != null) {
         AlertDialog(
@@ -105,10 +158,91 @@ fun BackupScreen(
     }
 }
 
+
+@Composable
+fun AnnualClosingScreen(db: BaqalatiDatabase, onSaved: (String) -> Unit) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("baqalati_settings", android.content.Context.MODE_PRIVATE) }
+    val month = prefs.getInt("fiscal_start_month", 1).coerceIn(1, 12)
+    val day = prefs.getInt("fiscal_start_day", 1).coerceIn(1, 28)
+    val period = remember {
+        val currentStart = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.MONTH, month - 1); set(java.util.Calendar.DAY_OF_MONTH, day)
+            set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+            if (after(java.util.Calendar.getInstance())) add(java.util.Calendar.YEAR, -1)
+        }
+        val previousStart = (currentStart.clone() as java.util.Calendar).apply { add(java.util.Calendar.YEAR, -1) }
+        val previousEnd = (currentStart.clone() as java.util.Calendar).apply { add(java.util.Calendar.DAY_OF_YEAR, -1) }
+        previousStart to previousEnd
+    }
+    val start = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(period.first.time)
+    val end = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(period.second.time)
+    val year = period.first.get(java.util.Calendar.YEAR)
+    val closingSummary = remember(start, end) { db.report(start, end) }
+    val closingBalances = remember(end) { db.annualBalancePreview(end) }
+    var confirm by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    val existing = db.annualClosings()
+    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("الإقفال السنوي", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text("سيحفظ النظام ملخص السنة وأرصدة افتتاحية مرجعية للسنة التالية بحسب الحركات حتى نهاية الفترة. تبقى الفواتير والحركات الأصلية محفوظة؛ لا تُصفّر الأرصدة ولا تُرحّل كقيود إضافية لأن دفتر النظام تراكمي.")
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text("السنة المالية: $year", fontWeight = FontWeight.Bold)
+                Text("من $start إلى $end")
+                Text("المبيعات: ${"%.2f".format(Locale.US, closingSummary.sales)}")
+                Text("المشتريات: ${"%.2f".format(Locale.US, closingSummary.purchases)}")
+                Text("صافي الربح التشغيلي: ${"%.2f".format(Locale.US, closingSummary.netProfit)}")
+                Text("الأرصدة حتى نهاية الفترة — الصندوق: ${"%.2f".format(Locale.US, closingBalances["cash"] ?: 0.0)} | المخزون: ${"%.2f".format(Locale.US, closingBalances["stock"] ?: 0.0)}")
+                Text("ذمم العملاء: ${"%.2f".format(Locale.US, closingBalances["customerDebt"] ?: 0.0)} | ذمم الموردين: ${"%.2f".format(Locale.US, closingBalances["supplierDebt"] ?: 0.0)}")
+                Text("عدد السنوات المقفلة سابقاً: ${existing.size}")
+                Text("الأرصدة الافتتاحية المرجعية للسنة ${year + 1}: ${db.annualOpeningBalances(year + 1).size} حساباً/بنداً")
+            }
+        }
+        Button(onClick = { confirm = true }, modifier = Modifier.fillMaxWidth()) { Text("مراجعة ثم تنفيذ الإقفال") }
+        if (existing.isNotEmpty()) {
+            Text("سجل الإقفالات السابقة", fontWeight = FontWeight.Bold)
+            existing.forEach { row -> Text("السنة ${row["year"]}: ${row["from"]} — ${row["to"]} | صافي الربح: ${row["profit"]}") }
+        }
+    }
+    if (confirm) AlertDialog(
+        onDismissRequest = { confirm = false },
+        title = { Text("تأكيد الإقفال السنوي") },
+        text = { Text("سيتم حفظ ملخص السنة المالية $year للفترة $start إلى $end، وإنشاء سجل أرصدة افتتاحية مرجعية للسنة ${year + 1} حسب العملات والحسابات والمخزون. لن تُحذف أو تُصفّر الحركات، ولن تُضاف قيود افتتاحية مكررة إلى الدفتر التراكمي. هل تريد المتابعة؟") },
+        confirmButton = { TextButton(onClick = {
+            confirm = false
+            runCatching { db.closeFiscalYear(year, start, end) }
+                .onSuccess { error = ""; onSaved("تم حفظ إقفال السنة $year") }
+                .onFailure { error = it.message ?: "تعذر تنفيذ الإقفال" }
+        }) { Text("تأكيد الإقفال") } },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text("إلغاء") } }
+    )
+    if (error.isNotBlank()) AlertDialog(
+        onDismissRequest = { error = "" }, title = { Text("تعذر الإقفال") },
+        text = { Text(error) }, confirmButton = { TextButton(onClick = { error = "" }) { Text("حسناً") } }
+    )
+}
+
 @Composable
 fun ReportsScreen(db: BaqalatiDatabase, revision: Int) {
-    var fromDate by remember { mutableStateOf("") }
-    var toDate by remember { mutableStateOf("") }
+    val context = LocalContext.current
+    val reportPrefs = remember { context.getSharedPreferences("baqalati_settings", android.content.Context.MODE_PRIVATE) }
+    val today = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
+    val fiscalStart = remember {
+        val month = reportPrefs.getInt("fiscal_start_month", 1).coerceIn(1, 12)
+        val day = reportPrefs.getInt("fiscal_start_day", 1).coerceIn(1, 28)
+        val todayCal = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val cal = (todayCal.clone() as java.util.Calendar).apply {
+            set(java.util.Calendar.MONTH, month - 1)
+            set(java.util.Calendar.DAY_OF_MONTH, day)
+            if (after(todayCal)) add(java.util.Calendar.YEAR, -1)
+        }
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
+    }
+    var fromDate by remember { mutableStateOf(fiscalStart) }
+    var toDate by remember { mutableStateOf(today) }
     var reportSection by remember { mutableStateOf("SUMMARY") } // SUMMARY, SALES, PURCHASES, STATEMENT, EXPENSES, CASH
     var selectedPartyId by remember { mutableStateOf<Long?>(null) }
     var partySearch by remember { mutableStateOf("") }

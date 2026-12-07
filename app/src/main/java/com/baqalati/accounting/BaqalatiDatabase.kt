@@ -8,7 +8,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.db", null, 6) {
+class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.db", null, 8) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE products(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,sku TEXT NOT NULL DEFAULT '',category TEXT NOT NULL DEFAULT 'عام',unit TEXT NOT NULL DEFAULT 'حبة',cost REAL NOT NULL DEFAULT 0,price REAL NOT NULL DEFAULT 0,qty REAL NOT NULL DEFAULT 0,min_qty REAL NOT NULL DEFAULT 0,active INTEGER NOT NULL DEFAULT 1)")
         db.execSQL("CREATE TABLE product_units(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id INTEGER NOT NULL,unit_name TEXT NOT NULL,factor REAL NOT NULL DEFAULT 1,price REAL NOT NULL DEFAULT 0,barcode TEXT NOT NULL DEFAULT '',FOREIGN KEY(product_id) REFERENCES products(id))")
@@ -34,6 +34,9 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         db.execSQL("ALTER TABLE expenses ADD COLUMN currency_code TEXT NOT NULL DEFAULT 'YER'")
         db.execSQL("ALTER TABLE expenses ADD COLUMN exchange_rate REAL NOT NULL DEFAULT 1")
         db.execSQL("UPDATE cash_accounts SET balance=(SELECT COALESCE(SUM(CASE WHEN type='IN' THEN amount ELSE -amount END),0) FROM cash_entries WHERE currency_code='YER') WHERE currency_code='YER'")
+        db.execSQL("CREATE TABLE IF NOT EXISTS annual_closings(fiscal_year INTEGER PRIMARY KEY,period_start TEXT NOT NULL,period_end TEXT NOT NULL,closed_at TEXT NOT NULL,sales REAL NOT NULL,purchases REAL NOT NULL,cost_of_sales REAL NOT NULL,expenses REAL NOT NULL,net_profit REAL NOT NULL,cash_balance REAL NOT NULL,stock_value REAL NOT NULL,customer_debt REAL NOT NULL,supplier_debt REAL NOT NULL)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS annual_opening_balances(id INTEGER PRIMARY KEY AUTOINCREMENT,fiscal_year INTEGER NOT NULL,account_type TEXT NOT NULL,account_id INTEGER,currency_code TEXT NOT NULL,quantity REAL NOT NULL DEFAULT 0,amount REAL NOT NULL,base_amount REAL NOT NULL,created_at TEXT NOT NULL,UNIQUE(fiscal_year,account_type,account_id,currency_code))")
+        db.execSQL("CREATE INDEX idx_annual_opening_year ON annual_opening_balances(fiscal_year,account_type)")
         db.execSQL("CREATE INDEX idx_invoice_date ON invoices(created_at)")
         db.execSQL("CREATE INDEX idx_invoice_items_invoice ON invoice_items(invoice_id)")
         db.execSQL("CREATE INDEX idx_stock_product ON stock_movements(product_id)")
@@ -106,6 +109,13 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                 "ALTER TABLE expenses ADD COLUMN exchange_rate REAL NOT NULL DEFAULT 1"
             ).forEach { sql -> runCatching { db.execSQL(sql) } }
             db.execSQL("UPDATE cash_accounts SET balance=(SELECT COALESCE(SUM(CASE WHEN type='IN' THEN amount ELSE -amount END),0) FROM cash_entries WHERE currency_code='YER') WHERE currency_code='YER'")
+        }
+        if (oldVersion < 7) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS annual_closings(fiscal_year INTEGER PRIMARY KEY,period_start TEXT NOT NULL,period_end TEXT NOT NULL,closed_at TEXT NOT NULL,sales REAL NOT NULL,purchases REAL NOT NULL,cost_of_sales REAL NOT NULL,expenses REAL NOT NULL,net_profit REAL NOT NULL,cash_balance REAL NOT NULL,stock_value REAL NOT NULL,customer_debt REAL NOT NULL,supplier_debt REAL NOT NULL)")
+        }
+        if (oldVersion < 8) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS annual_opening_balances(id INTEGER PRIMARY KEY AUTOINCREMENT,fiscal_year INTEGER NOT NULL,account_type TEXT NOT NULL,account_id INTEGER,currency_code TEXT NOT NULL,quantity REAL NOT NULL DEFAULT 0,amount REAL NOT NULL,base_amount REAL NOT NULL,created_at TEXT NOT NULL,UNIQUE(fiscal_year,account_type,account_id,currency_code))")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_annual_opening_year ON annual_opening_balances(fiscal_year,account_type)")
         }
     }
 
@@ -1079,6 +1089,166 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
             db.endTransaction()
         }
     }
+
+    /**
+     * Saves the completed fiscal period and carries its closing balances forward as a reference
+     * snapshot for the next year. The live ledger remains cumulative; no duplicate journal entry
+     * is posted and no historical transaction or balance is deleted/reset.
+     */
+    fun closeFiscalYear(fiscalYear: Int, periodStart: String, periodEnd: String): Boolean {
+        require(fiscalYear in 2000..2100) { "السنة المالية غير صحيحة" }
+        require(isValidIsoDate(periodStart) && isValidIsoDate(periodEnd)) { "صيغة فترة السنة غير صحيحة" }
+        require(periodStart <= periodEnd) { "بداية الفترة يجب أن تسبق نهايتها" }
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        require(periodEnd < today) { "لا يمكن إقفال سنة مالية لم تنتهِ بعد" }
+        val db = writableDatabase
+        val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+        db.beginTransaction()
+        try {
+            val summary = report(periodStart, periodEnd)
+            db.rawQuery("SELECT 1 FROM annual_closings WHERE fiscal_year=?", arrayOf(fiscalYear.toString())).use {
+                check(!it.moveToFirst()) { "تم إقفال السنة المالية $fiscalYear مسبقاً" }
+            }
+            val openingYear = fiscalYear + 1
+            db.rawQuery("SELECT 1 FROM annual_opening_balances WHERE fiscal_year=? LIMIT 1", arrayOf(openingYear.toString())).use {
+                check(!it.moveToFirst()) { "توجد أرصدة افتتاحية مسجلة للسنة $openingYear مسبقاً" }
+            }
+
+            val cashBalance = db.rawQuery(
+                "SELECT COALESCE(SUM(CASE WHEN type='IN' THEN amount*exchange_rate ELSE -amount*exchange_rate END),0) FROM cash_entries WHERE date(created_at)<=date(?)",
+                arrayOf(periodEnd)
+            ).use { if (it.moveToFirst()) it.getDouble(0) else 0.0 }
+            val stockValue = db.rawQuery(
+                "SELECT COALESCE(SUM(qty_change*unit_cost),0) FROM stock_movements WHERE date(created_at)<=date(?)",
+                arrayOf(periodEnd)
+            ).use { if (it.moveToFirst()) it.getDouble(0) else 0.0 }
+            val customerDebt = historicalPartyDebt(db, "CUSTOMER", "SALE", "IN", periodEnd)
+            val supplierDebt = historicalPartyDebt(db, "SUPPLIER", "PURCHASE", "OUT", periodEnd)
+
+            val closingValues = ContentValues().apply {
+                put("fiscal_year", fiscalYear); put("period_start", periodStart); put("period_end", periodEnd)
+                put("closed_at", stamp); put("sales", summary.sales); put("purchases", summary.purchases)
+                put("cost_of_sales", summary.costOfSales); put("expenses", summary.expenses)
+                put("net_profit", summary.netProfit); put("cash_balance", cashBalance)
+                put("stock_value", stockValue); put("customer_debt", customerDebt); put("supplier_debt", supplierDebt)
+            }
+            db.insertOrThrow("annual_closings", null, closingValues)
+
+            db.rawQuery(
+                "SELECT currency_code,COALESCE(SUM(CASE WHEN type='IN' THEN amount ELSE -amount END),0),COALESCE(SUM(CASE WHEN type='IN' THEN amount*exchange_rate ELSE -amount*exchange_rate END),0) FROM cash_entries WHERE date(created_at)<=date(?) GROUP BY currency_code",
+                arrayOf(periodEnd)
+            ).use { c ->
+                while (c.moveToNext()) insertOpeningBalance(db, openingYear, "CASH", null, c.getString(0), 0.0, c.getDouble(1), c.getDouble(2), stamp)
+            }
+
+            db.rawQuery(
+                "SELECT product_id,COALESCE(SUM(qty_change),0),COALESCE(SUM(qty_change*unit_cost),0) FROM stock_movements WHERE date(created_at)<=date(?) GROUP BY product_id HAVING ABS(SUM(qty_change))>0.000001 OR ABS(SUM(qty_change*unit_cost))>0.000001",
+                arrayOf(periodEnd)
+            ).use { c ->
+                while (c.moveToNext()) insertOpeningBalance(db, openingYear, "INVENTORY", c.getLong(0), "YER", c.getDouble(1), c.getDouble(2), c.getDouble(2), stamp)
+            }
+
+            insertPartyOpeningBalances(db, openingYear, "CUSTOMER", "SALE", "IN", periodEnd, stamp)
+            insertPartyOpeningBalances(db, openingYear, "SUPPLIER", "PURCHASE", "OUT", periodEnd, stamp)
+            db.setTransactionSuccessful()
+            return true
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun isValidIsoDate(value: String): Boolean = value.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) && runCatching {
+        val format = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }
+        format.parse(value) != null
+    }.getOrDefault(false)
+
+    fun annualBalancePreview(asOf: String): Map<String, Double> {
+        require(isValidIsoDate(asOf)) { "تاريخ نهاية الفترة غير صحيح" }
+        val db = readableDatabase
+        val cash = db.rawQuery(
+            "SELECT COALESCE(SUM(CASE WHEN type='IN' THEN amount*exchange_rate ELSE -amount*exchange_rate END),0) FROM cash_entries WHERE date(created_at)<=date(?)",
+            arrayOf(asOf)
+        ).use { if (it.moveToFirst()) it.getDouble(0) else 0.0 }
+        val stock = db.rawQuery(
+            "SELECT COALESCE(SUM(qty_change*unit_cost),0) FROM stock_movements WHERE date(created_at)<=date(?)",
+            arrayOf(asOf)
+        ).use { if (it.moveToFirst()) it.getDouble(0) else 0.0 }
+        return mapOf(
+            "cash" to cash,
+            "stock" to stock,
+            "customerDebt" to historicalPartyDebt(db, "CUSTOMER", "SALE", "IN", asOf),
+            "supplierDebt" to historicalPartyDebt(db, "SUPPLIER", "PURCHASE", "OUT", asOf)
+        )
+    }
+
+    private fun insertOpeningBalance(db: SQLiteDatabase, fiscalYear: Int, accountType: String, accountId: Long?, currencyCode: String, quantity: Double, amount: Double, baseAmount: Double, stamp: String) {
+        val row = ContentValues().apply {
+            put("fiscal_year", fiscalYear); put("account_type", accountType)
+            if (accountId == null) putNull("account_id") else put("account_id", accountId)
+            put("currency_code", currencyCode); put("quantity", quantity); put("amount", amount)
+            put("base_amount", baseAmount); put("created_at", stamp)
+        }
+        db.insertOrThrow("annual_opening_balances", null, row)
+    }
+
+    private fun historicalPartyDebt(db: SQLiteDatabase, partyType: String, invoiceType: String, settlementType: String, asOf: String): Double {
+        val invoiced = db.rawQuery(
+            "SELECT COALESCE(SUM((total-paid)*exchange_rate),0) FROM invoices WHERE type=? AND party_id IN (SELECT id FROM parties WHERE type=?) AND date(created_at)<=date(?)",
+            arrayOf(invoiceType, partyType, asOf)
+        ).use { if (it.moveToFirst()) it.getDouble(0) else 0.0 }
+        val settled = db.rawQuery(
+            "SELECT COALESCE(SUM(amount*exchange_rate),0) FROM cash_entries WHERE source='SETTLEMENT' AND party_type=? AND type=? AND date(created_at)<=date(?)",
+            arrayOf(partyType, settlementType, asOf)
+        ).use { if (it.moveToFirst()) it.getDouble(0) else 0.0 }
+        return invoiced - settled
+    }
+
+    private fun insertPartyOpeningBalances(db: SQLiteDatabase, fiscalYear: Int, partyType: String, invoiceType: String, settlementType: String, asOf: String, stamp: String) {
+        db.rawQuery(
+            "SELECT party_id,currency_code,COALESCE(SUM(total-paid),0),COALESCE(SUM((total-paid)*exchange_rate),0) FROM invoices WHERE type=? AND party_id IN (SELECT id FROM parties WHERE type=?) AND date(created_at)<=date(?) GROUP BY party_id,currency_code",
+            arrayOf(invoiceType, partyType, asOf)
+        ).use { c ->
+            while (c.moveToNext()) {
+                val partyId = c.getLong(0); val currency = c.getString(1)
+                val invoicedAmount = c.getDouble(2); val invoicedBase = c.getDouble(3)
+                val settled = db.rawQuery(
+                    "SELECT COALESCE(SUM(amount),0),COALESCE(SUM(amount*exchange_rate),0) FROM cash_entries WHERE source='SETTLEMENT' AND party_id=? AND party_type=? AND type=? AND currency_code=? AND date(created_at)<=date(?)",
+                    arrayOf(partyId.toString(), partyType, settlementType, currency, asOf)
+                ).use { if (it.moveToFirst()) it.getDouble(0) to it.getDouble(1) else 0.0 to 0.0 }
+                val amount = invoicedAmount - settled.first; val base = invoicedBase - settled.second
+                if (kotlin.math.abs(amount) > 0.000001 || kotlin.math.abs(base) > 0.000001) {
+                    insertOpeningBalance(db, fiscalYear, if (partyType == "CUSTOMER") "RECEIVABLE" else "PAYABLE", partyId, currency, 0.0, amount, base, stamp)
+                }
+            }
+        }
+    }
+
+    fun annualClosings(): List<Map<String, Any>> {
+        val result = mutableListOf<Map<String, Any>>()
+        readableDatabase.rawQuery("SELECT fiscal_year,period_start,period_end,closed_at,sales,purchases,net_profit,cash_balance,stock_value,customer_debt,supplier_debt FROM annual_closings ORDER BY fiscal_year DESC", null).use { c ->
+            while (c.moveToNext()) result.add(mapOf<String, Any>(
+                "year" to c.getInt(0), "from" to c.getString(1), "to" to c.getString(2), "closedAt" to c.getString(3),
+                "sales" to c.getDouble(4), "purchases" to c.getDouble(5), "profit" to c.getDouble(6),
+                "cash" to c.getDouble(7), "stock" to c.getDouble(8), "customerDebt" to c.getDouble(9), "supplierDebt" to c.getDouble(10)
+            ))
+        }
+        return result
+    }
+
+    fun annualOpeningBalances(fiscalYear: Int): List<Map<String, Any>> {
+        val rows = mutableListOf<Map<String, Any>>()
+        readableDatabase.rawQuery(
+            "SELECT account_type,account_id,currency_code,quantity,amount,base_amount FROM annual_opening_balances WHERE fiscal_year=? ORDER BY account_type,currency_code,account_id",
+            arrayOf(fiscalYear.toString())
+        ).use { c ->
+            while (c.moveToNext()) rows.add(mapOf(
+                "type" to c.getString(0), "accountId" to if (c.isNull(1)) 0L else c.getLong(1),
+                "currency" to c.getString(2), "quantity" to c.getDouble(3), "amount" to c.getDouble(4), "baseAmount" to c.getDouble(5)
+            ))
+        }
+        return rows
+    }
+
 }
 
 data class ProductUnit(

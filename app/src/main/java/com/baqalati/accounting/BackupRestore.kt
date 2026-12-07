@@ -14,6 +14,16 @@ import java.util.zip.ZipOutputStream
 
 object BackupRestore {
     fun export(context: Context, database: BaqalatiDatabase, uri: Uri) {
+        val output = context.contentResolver.openOutputStream(uri) ?: error("تعذر إنشاء ملف النسخة الاحتياطية")
+        exportToStream(context, database, output)
+    }
+
+    fun exportToFile(context: Context, database: BaqalatiDatabase, file: File) {
+        file.parentFile?.mkdirs()
+        exportToStream(context, database, FileOutputStream(file))
+    }
+
+    private fun exportToStream(context: Context, database: BaqalatiDatabase, output: java.io.OutputStream) {
         val liveDb = context.getDatabasePath("baqalati.db")
         check(liveDb.exists()) { "قاعدة البيانات غير موجودة" }
         val settings = JSONObject()
@@ -29,8 +39,8 @@ object BackupRestore {
         File(liveDb.absolutePath + "-wal").delete()
         File(liveDb.absolutePath + "-shm").delete()
         try {
-            context.contentResolver.openOutputStream(uri)?.use { output ->
-                ZipOutputStream(output).use { zip ->
+            output.use { stream ->
+                ZipOutputStream(stream).use { zip ->
                     zip.putNextEntry(ZipEntry("baqalati.db"))
                     FileInputStream(liveDb).use { it.copyTo(zip) }
                     zip.closeEntry()
@@ -44,10 +54,8 @@ object BackupRestore {
                         zip.closeEntry()
                     }
                 }
-            } ?: error("تعذر إنشاء ملف النسخة الاحتياطية")
-        } finally {
-            database.writableDatabase
-        }
+            }
+        } finally { database.writableDatabase }
     }
 
     fun restore(context: Context, database: BaqalatiDatabase, uri: Uri) {
@@ -80,7 +88,7 @@ object BackupRestore {
             }
             check(integrity == "ok") { "النسخة الاحتياطية تالفة: $integrity" }
             val version = checkDb.version
-            check(version in 1..6) { "إصدار قاعدة البيانات غير متوافق: $version" }
+            check(version in 1..8) { "إصدار قاعدة البيانات غير متوافق: $version" }
             val requiredTables = listOf("products", "parties", "invoices", "invoice_items", "cash_entries")
             val tableCount = checkDb.rawQuery(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN (${requiredTables.joinToString(",") { "'${it}'" }})", null
