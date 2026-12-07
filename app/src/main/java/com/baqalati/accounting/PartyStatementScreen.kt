@@ -2,6 +2,11 @@ package com.baqalati.accounting
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
 import android.net.Uri
 import android.print.PrintAttributes
 import android.print.PrintManager
@@ -23,6 +28,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -168,27 +176,29 @@ fun PartyStatementScreen(
             Text("طباعة / حفظ PDF بتصميم حديث")
         }
 
-        if (party.phone.isNotBlank()) {
-            Spacer(Modifier.height(8.dp))
-            val summaryMsg = "كشف حساب من $storeName\nالاسم: ${party.name}\nإجمالي عليكم: ${statementMoney(totalDebits)}\nإجمالي لكم واصل: ${statementMoney(totalCredits)}\nالرصيد المتبقي: ${statementMoney(closingBalance)}"
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(
-                    onClick = {
-                        val digits = party.phone.filter { it.isDigit() }
-                        val normalized = when {
-                            digits.startsWith("00967") -> digits.removePrefix("00")
-                            digits.startsWith("967") -> digits
-                            digits.startsWith("7") && digits.length == 9 -> "967$digits"
-                            else -> digits
-                        }
-                        runCatching {
-                            val i = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$normalized?text=${Uri.encode(summaryMsg)}"))
-                            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            context.startActivity(i)
-                        }.onFailure { Toast.makeText(context, "تعذر فتح واتساب", Toast.LENGTH_SHORT).show() }
-                    },
-                    modifier = Modifier.weight(1f)
-                ) { Text("إرسال الكشف واتساب") }
+        Spacer(Modifier.height(8.dp))
+        val summaryMsg = "كشف حساب من $storeName\nالاسم: ${party.name}\nإجمالي عليكم: ${statementMoney(totalDebits)}\nإجمالي لكم واصل: ${statementMoney(totalCredits)}\nالرصيد المتبقي: ${statementMoney(closingBalance)}"
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Button(
+                onClick = {
+                    sendStatementImageViaWhatsApp(
+                        context = context,
+                        prefs = prefs,
+                        storeName = storeName,
+                        party = party,
+                        fromDate = fromDate,
+                        toDate = toDate,
+                        openingBalance = previousBalance,
+                        totalDebits = totalDebits,
+                        totalCredits = totalCredits,
+                        closingBalance = closingBalance,
+                        entries = entries
+                    )
+                },
+                modifier = Modifier.weight(1f)
+            ) { Text("إرسال الكشف واتساب (صورة)") }
+
+            if (party.phone.isNotBlank()) {
                 OutlinedButton(
                     onClick = {
                         val digits = party.phone.filter { it.isDigit() || it == '+' }
@@ -253,6 +263,172 @@ fun PartyStatementScreen(
                 }
             }
         }
+    }
+}
+
+private fun normalizeStatementPhone(rawPhone: String): String {
+    val digits = rawPhone.filter { it.isDigit() }
+    return when {
+        digits.startsWith("00967") -> digits.removePrefix("00")
+        digits.startsWith("967") -> digits
+        digits.startsWith("7") && digits.length == 9 -> "967$digits"
+        else -> digits
+    }
+}
+
+private fun buildStatementImageBitmap(
+    context: Context,
+    prefs: android.content.SharedPreferences,
+    storeName: String,
+    party: Party,
+    fromDate: String,
+    toDate: String,
+    openingBalance: Double,
+    totalDebits: Double,
+    totalCredits: Double,
+    closingBalance: Double,
+    entries: List<PartyStatementEntry>
+): Bitmap {
+    val width = 820
+    val rowHeight = 68
+    val height = (370 + entries.size.coerceAtLeast(1) * rowHeight + 130).coerceAtLeast(680)
+    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    canvas.drawColor(Color.parseColor("#F4F6F9"))
+
+    val cardPaint = Paint().apply { color = Color.WHITE; isAntiAlias = true }
+    val headerPaint = Paint().apply { color = Color.parseColor("#0F766E"); isAntiAlias = true }
+    val boxPaint = Paint().apply { color = Color.parseColor("#F8FAFC"); isAntiAlias = true }
+    val borderPaint = Paint().apply { color = Color.parseColor("#E2E8F0"); style = Paint.Style.STROKE; strokeWidth = 2f; isAntiAlias = true }
+    val dividerPaint = Paint().apply { color = Color.parseColor("#E5E7EB"); strokeWidth = 1.5f; isAntiAlias = true }
+
+    canvas.drawRoundRect(24f, 24f, width - 24f, height - 24f, 24f, 24f, cardPaint)
+    canvas.drawRoundRect(24f, 24f, width - 24f, height - 24f, 24f, 24f, borderPaint)
+    canvas.drawRoundRect(24f, 24f, width - 24f, 185f, 24f, 24f, headerPaint)
+    canvas.drawRect(24f, 145f, width - 24f, 185f, headerPaint)
+
+    val customLogo = StoreBranding.loadCustomLogoBitmap(context, prefs)
+    val logoSize = 82
+    if (customLogo != null) {
+        val scaled = Bitmap.createScaledBitmap(customLogo, logoSize, logoSize, true)
+        canvas.drawBitmap(scaled, width - 48f - logoSize, 46f, null)
+    }
+
+    val titlePaint = Paint().apply {
+        color = Color.WHITE; textSize = 30f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD); textAlign = Paint.Align.RIGHT; isAntiAlias = true
+    }
+    val subPaint = Paint().apply {
+        color = Color.parseColor("#E2E8F0"); textSize = 20f; textAlign = Paint.Align.RIGHT; isAntiAlias = true
+    }
+    val datePaint = Paint().apply {
+        color = Color.WHITE; textSize = 18f; textAlign = Paint.Align.LEFT; isAntiAlias = true
+    }
+
+    val rightX = if (customLogo != null) width - 148f else width - 48f
+    canvas.drawText(storeName.ifBlank { "بقالتي" }, rightX, 74f, titlePaint)
+    canvas.drawText("كشف حساب: ${party.name}${if (party.phone.isNotBlank()) " (${party.phone})" else ""}", rightX, 114f, subPaint)
+    val rangeLabel = "الفترة: ${fromDate.ifBlank { "البداية" }} إلى ${toDate.ifBlank { "النهاية" }}"
+    canvas.drawText(rangeLabel, rightX, 152f, subPaint)
+    canvas.drawText(SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date()), 48f, 152f, datePaint)
+
+    canvas.drawRoundRect(44f, 206f, width - 44f, 326f, 16f, 16f, boxPaint)
+    canvas.drawRoundRect(44f, 206f, width - 44f, 326f, 16f, 16f, borderPaint)
+
+    val sumLabelPaint = Paint().apply { color = Color.parseColor("#334155"); textSize = 19f; textAlign = Paint.Align.RIGHT; isAntiAlias = true }
+    val sumValPaint = Paint().apply { color = Color.parseColor("#0F172A"); textSize = 20f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD); textAlign = Paint.Align.LEFT; isAntiAlias = true }
+    val balValPaint = Paint().apply { color = Color.parseColor("#0F766E"); textSize = 22f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD); textAlign = Paint.Align.LEFT; isAntiAlias = true }
+
+    canvas.drawText("الرصيد السابق: ${statementMoney(openingBalance)}", width - 64f, 240f, sumLabelPaint)
+    canvas.drawText("عليكم: ${statementMoney(totalDebits)}", width / 2f + 20f, 240f, sumLabelPaint)
+    canvas.drawText("لكم واصل: ${statementMoney(totalCredits)}", width - 64f, 274f, sumLabelPaint)
+    canvas.drawText("المتبقي: ${statementMoney(closingBalance)}", 64f, 308f, balValPaint)
+    canvas.drawText("الرصيد الختامي", width - 64f, 308f, sumValPaint)
+
+    var y = 366f
+    val descPaint = Paint().apply { color = Color.parseColor("#0F172A"); textSize = 19f; textAlign = Paint.Align.RIGHT; isAntiAlias = true }
+    val subRowPaint = Paint().apply { color = Color.parseColor("#64748B"); textSize = 17f; textAlign = Paint.Align.RIGHT; isAntiAlias = true }
+    val amtPaint = Paint().apply { color = Color.parseColor("#0F766E"); textSize = 19f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD); textAlign = Paint.Align.LEFT; isAntiAlias = true }
+
+    var running = openingBalance
+    if (entries.isEmpty()) {
+        canvas.drawText("لا توجد حركات مسجلة في الفترة المحددة", width - 56f, y, descPaint)
+    } else {
+        entries.forEach { entry ->
+            running += entry.increase - entry.decrease
+            val amt = if (entry.increase > 0) entry.increase else entry.decrease
+            canvas.drawText(entry.description, width - 56f, y, descPaint)
+            canvas.drawText("${formatStatementRowDate12h(entry.date)} | الرصيد: ${statementMoney(running)}", width - 56f, y + 24f, subRowPaint)
+            canvas.drawText(statementMoney(amt), 56f, y + 10f, amtPaint)
+            y += rowHeight.toFloat()
+            canvas.drawLine(52f, y - 14f, width - 52f, y - 14f, dividerPaint)
+        }
+    }
+
+    val footer = prefs.getString("receipt_footer", "شكراً لتعاملكم معنا").orEmpty().ifBlank { "شكراً لتعاملكم معنا" }
+    val footerPaint = Paint().apply { color = Color.parseColor("#475569"); textSize = 19f; textAlign = Paint.Align.CENTER; isAntiAlias = true }
+    canvas.drawText(footer, width / 2f, height - 42f, footerPaint)
+
+    return bitmap
+}
+
+private fun sendStatementImageViaWhatsApp(
+    context: Context,
+    prefs: android.content.SharedPreferences,
+    storeName: String,
+    party: Party,
+    fromDate: String,
+    toDate: String,
+    openingBalance: Double,
+    totalDebits: Double,
+    totalCredits: Double,
+    closingBalance: Double,
+    entries: List<PartyStatementEntry>
+) {
+    runCatching {
+        val bmp = buildStatementImageBitmap(
+            context = context,
+            prefs = prefs,
+            storeName = storeName,
+            party = party,
+            fromDate = fromDate,
+            toDate = toDate,
+            openingBalance = openingBalance,
+            totalDebits = totalDebits,
+            totalCredits = totalCredits,
+            closingBalance = closingBalance,
+            entries = entries
+        )
+        val dir = File(context.cacheDir, "statements").apply { mkdirs() }
+        val file = File(dir, "statement_${party.id}.png")
+        FileOutputStream(file).use { out ->
+            bmp.compress(Bitmap.CompressFormat.PNG, 96, out)
+            out.flush()
+        }
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "image/png"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val normalized = normalizeStatementPhone(party.phone)
+            if (normalized.isNotBlank()) {
+                putExtra("jid", "$normalized@s.whatsapp.net")
+            }
+        }
+        val whatsappPackages = listOf("com.whatsapp", "com.whatsapp.w4b")
+        val targetPkg = whatsappPackages.firstOrNull { pkg ->
+            runCatching { context.packageManager.getPackageInfo(pkg, 0) }.isSuccess
+        }
+        if (targetPkg != null) {
+            intent.`package` = targetPkg
+            context.startActivity(intent)
+        } else {
+            context.startActivity(Intent.createChooser(intent, "إرسال صورة كشف الحساب عبر واتساب").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+        }
+    }.onFailure {
+        Toast.makeText(context, "تعذر إرسال صورة كشف الحساب: ${it.message}", Toast.LENGTH_LONG).show()
     }
 }
 
