@@ -2289,7 +2289,7 @@ private fun buildPartyStatementBitmap(
 ): Bitmap {
     val entries = runCatching { db.partyStatement(party.id) }.getOrDefault(emptyList())
     val width = 820
-    val rowHeight = 62
+    val rowHeight = 68
     val height = (300 + entries.size.coerceAtLeast(1) * rowHeight + 160).coerceAtLeast(640)
     val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
@@ -2338,25 +2338,28 @@ private fun buildPartyStatementBitmap(
     val balPaint = Paint().apply {
         color = Color.parseColor("#1E3A8A"); textSize = 23f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD); textAlign = Paint.Align.LEFT; isAntiAlias = true
     }
-    canvas.drawText("العميل: ${party.name}${if (party.phone.isNotBlank()) " (${party.phone})" else ""}", width - 48f, y, partyPaint)
+    canvas.drawText("الحساب: ${party.name}${if (party.phone.isNotBlank()) " (${party.phone})" else ""}", width - 48f, y, partyPaint)
     canvas.drawText("الرصيد: ${money(party.balance)}", 48f, y, balPaint)
     y += 28f
     canvas.drawLine(44f, y, width - 44f, y, dividerPaint)
     y += 36f
 
-    val descPaint = Paint().apply { color = Color.parseColor("#0F172A"); textSize = 20f; textAlign = Paint.Align.RIGHT; isAntiAlias = true }
-    val amtPaint = Paint().apply { color = Color.parseColor("#334155"); textSize = 20f; textAlign = Paint.Align.LEFT; isAntiAlias = true }
+    val descPaint = Paint().apply { color = Color.parseColor("#0F172A"); textSize = 19f; textAlign = Paint.Align.RIGHT; isAntiAlias = true }
+    val subRowPaint = Paint().apply { color = Color.parseColor("#64748B"); textSize = 17f; textAlign = Paint.Align.RIGHT; isAntiAlias = true }
+    val amtPaint = Paint().apply { color = Color.parseColor("#1E3A8A"); textSize = 19f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD); textAlign = Paint.Align.LEFT; isAntiAlias = true }
 
     if (entries.isEmpty()) {
         canvas.drawText("لا توجد حركات مسجلة لهذا الحساب حتى الآن", width - 56f, y, descPaint)
     } else {
         entries.forEach { row ->
-            val label = runCatching { row.title }.getOrDefault(row.toString())
-            val amt = runCatching { money(row.amount) }.getOrDefault("")
+            val label = row.description
+            val rowAmount = if (row.increase > 0) row.increase else row.decrease
+            val amtText = money(rowAmount)
             canvas.drawText(label, width - 56f, y, descPaint)
-            if (amt.isNotBlank()) canvas.drawText(amt, 56f, y, amtPaint)
+            canvas.drawText("${row.date} | الرصيد: ${money(row.balance)}", width - 56f, y + 24f, subRowPaint)
+            canvas.drawText(amtText, 56f, y + 10f, amtPaint)
             y += rowHeight.toFloat()
-            canvas.drawLine(52f, y - 16f, width - 52f, y - 16f, dividerPaint)
+            canvas.drawLine(52f, y - 14f, width - 52f, y - 14f, dividerPaint)
         }
     }
 
@@ -2420,14 +2423,13 @@ private fun printPartyStatementReceipt(
     runCatching {
         val entries = runCatching { db.partyStatement(party.id) }.getOrDefault(emptyList())
         val lines = entries.mapIndexed { i, e ->
-            val t = runCatching { e.title }.getOrDefault("حركة ${i + 1}")
-            val a = runCatching { e.amount }.getOrDefault(0.0)
+            val amt = if (e.increase > 0) e.increase else e.decrease
             InvoiceDraftLine(
                 productId = i.toLong() + 1L,
-                productName = t,
+                productName = e.description,
                 unit = "حركة",
                 qty = 1.0,
-                unitPrice = a,
+                unitPrice = amt,
                 unitFactor = 1.0
             )
         }.ifEmpty {
