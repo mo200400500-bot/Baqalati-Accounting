@@ -350,13 +350,13 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
     }
 
     fun stockMovements(): List<StockMovement> = readableDatabase.rawQuery(
-        "SELECT m.id,p.name,m.qty_change,m.unit_cost,m.source,m.created_at FROM stock_movements m JOIN products p ON p.id=m.product_id ORDER BY m.id DESC LIMIT 150", null
+        "SELECT m.id,m.product_id,p.name,m.qty_change,m.unit_cost,m.source,m.created_at,p.qty FROM stock_movements m JOIN products p ON p.id=m.product_id ORDER BY m.id DESC LIMIT 150", null
     ).use { c ->
         buildList {
             while (c.moveToNext()) add(
                 StockMovement(
-                    c.getLong(0), c.getString(1), c.getDouble(2), c.getDouble(3),
-                    c.getString(4), c.getString(5)
+                    c.getLong(0), c.getLong(1), c.getString(2), c.getDouble(3),
+                    c.getDouble(4), c.getString(5), c.getString(6), c.getDouble(7)
                 )
             )
         }
@@ -1432,11 +1432,13 @@ data class JournalEntry(
 
 data class StockMovement(
     val id: Long,
+    val productId: Long,
     val product: String,
     val qtyChange: Double,
     val unitCost: Double,
     val source: String,
-    val date: String
+    val date: String,
+    val currentQty: Double
 )
 
 data class PartyStatementEntry(

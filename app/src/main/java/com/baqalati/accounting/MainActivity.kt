@@ -123,26 +123,26 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme(
                 colorScheme = lightColorScheme(
-                    primary = ComposeColor(0xFF536B63),
+                    primary = ComposeColor(0xFF45594B),
                     onPrimary = ComposeColor.White,
-                    primaryContainer = ComposeColor(0xFFDCE7E1),
-                    onPrimaryContainer = ComposeColor(0xFF263B33),
-                    secondary = ComposeColor(0xFF778B83),
+                    primaryContainer = ComposeColor(0xFFC9D2C5),
+                    onPrimaryContainer = ComposeColor(0xFF26372D),
+                    secondary = ComposeColor(0xFF697768),
                     onSecondary = ComposeColor.White,
-                    secondaryContainer = ComposeColor(0xFFE7EDE8),
-                    onSecondaryContainer = ComposeColor(0xFF34433B),
-                    tertiary = ComposeColor(0xFF9B856B),
+                    secondaryContainer = ComposeColor(0xFFD5D9CF),
+                    onSecondaryContainer = ComposeColor(0xFF344236),
+                    tertiary = ComposeColor(0xFF927D61),
                     onTertiary = ComposeColor.White,
-                    tertiaryContainer = ComposeColor(0xFFF0E8DC),
-                    onTertiaryContainer = ComposeColor(0xFF4B3D2C),
-                    background = ComposeColor(0xFFF4F5F1),
-                    onBackground = ComposeColor(0xFF252B28),
-                    surface = ComposeColor(0xFFFAFAF7),
-                    onSurface = ComposeColor(0xFF252B28),
-                    surfaceVariant = ComposeColor(0xFFE9ECE7),
-                    onSurfaceVariant = ComposeColor(0xFF5B655F),
-                    outline = ComposeColor(0xFFBBC4BC),
-                    error = ComposeColor(0xFFB65C54)
+                    tertiaryContainer = ComposeColor(0xFFE0D6C5),
+                    onTertiaryContainer = ComposeColor(0xFF493C2D),
+                    background = ComposeColor(0xFFE5E0D6),
+                    onBackground = ComposeColor(0xFF292D28),
+                    surface = ComposeColor(0xFFECE7DD),
+                    onSurface = ComposeColor(0xFF292D28),
+                    surfaceVariant = ComposeColor(0xFFD8D8CE),
+                    onSurfaceVariant = ComposeColor(0xFF596056),
+                    outline = ComposeColor(0xFFB8B7A9),
+                    error = ComposeColor(0xFFA85D50)
                 )
             ) {
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
@@ -163,6 +163,7 @@ class MainActivity : ComponentActivity() {
 private data class MenuItem(val title: String, val description: String, val screen: String, val icon: String = "•")
 private val menuItems = listOf(
     MenuItem("الأصناف والمخزون", "إضافة وتعديل الأصناف والوحدات والتصنيفات", "products", "📦"),
+    MenuItem("حركة المخزون", "مراجعة حركات البيع والشراء والأرصدة", "stock_movements", "📊"),
     MenuItem("فاتورة بيع جديدة", "كاشير بيع متعدد الأصناف والوحدات", "sale", "🛒"),
     MenuItem("فواتير المبيعات", "سجل آخر فواتير البيع", "sales", "🧾"),
     MenuItem("فاتورة شراء جديدة", "شراء صنف أو أكثر وتحديث المخزون والمورد", "purchase", "📥"),
@@ -600,7 +601,7 @@ private fun HomeScreen(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             MetricCard("قيمة المخزون", money(summary.stockValue), Modifier.weight(1f))
-            MetricCard("نقص المخزون", summary.lowStock.toString(), Modifier.weight(1f))
+            MetricCard("أصناف تحت حد المخزون", summary.lowStock.toString(), Modifier.weight(1f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             MetricCard("ديون العملاء", money(summary.customerDebt), Modifier.weight(1f))
@@ -1264,6 +1265,42 @@ private fun DataScreen(
             if (successMessage.isNotBlank()) Text(successMessage, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
 
             when (screen) {
+                "stock_movements" -> {
+                    Text("سجل حركة المخزون", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
+                    Text("آخر 150 حركة مسجلة في الأصناف")
+                    var movementSearch by remember(screen) { mutableStateOf("") }
+                    Field("البحث باسم الصنف", movementSearch, { movementSearch = it })
+                    val movements = remember(revision) { db.stockMovements() }
+                    val filteredMovements = movements.filter {
+                        movementSearch.isBlank() || it.product.contains(movementSearch.trim(), ignoreCase = true)
+                    }
+                    Text("عدد الحركات: ${filteredMovements.size}", fontWeight = FontWeight.Bold)
+                    if (filteredMovements.isEmpty()) {
+                        Text(if (movementSearch.isBlank()) "لا توجد حركات مخزون مسجلة حتى الآن" else "لا توجد حركات مطابقة")
+                    }
+                    filteredMovements.forEach { movement ->
+                        val isSaleMovement = movement.qtyChange < 0
+                        val movementLabel = when (movement.source) {
+                            "SALE" -> "بيع"
+                            "PURCHASE" -> "شراء"
+                            else -> movement.source
+                        }
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text(movement.product, fontWeight = FontWeight.Bold)
+                                Text(
+                                    "$movementLabel — الكمية: ${if (movement.qtyChange > 0) "+" else ""}${movement.qtyChange}",
+                                    color = if (isSaleMovement) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text("الرصيد الحالي: ${movement.currentQty}")
+                                Text("تكلفة الوحدة: ${money(movement.unitCost)}")
+                                Text("رقم الصنف: ${movement.productId}")
+                                Text(movement.date, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
                 "products" -> {
                     val isEditing = editingProduct != null
                     Text(
