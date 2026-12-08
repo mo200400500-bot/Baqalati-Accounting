@@ -49,6 +49,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
@@ -119,7 +121,30 @@ class MainActivity : ComponentActivity() {
         NotificationsHelper.ensureChannel(this)
         database = BaqalatiDatabase(this)
         setContent {
-            MaterialTheme {
+            MaterialTheme(
+                colorScheme = lightColorScheme(
+                    primary = ComposeColor(0xFF536B63),
+                    onPrimary = ComposeColor.White,
+                    primaryContainer = ComposeColor(0xFFDCE7E1),
+                    onPrimaryContainer = ComposeColor(0xFF263B33),
+                    secondary = ComposeColor(0xFF778B83),
+                    onSecondary = ComposeColor.White,
+                    secondaryContainer = ComposeColor(0xFFE7EDE8),
+                    onSecondaryContainer = ComposeColor(0xFF34433B),
+                    tertiary = ComposeColor(0xFF9B856B),
+                    onTertiary = ComposeColor.White,
+                    tertiaryContainer = ComposeColor(0xFFF0E8DC),
+                    onTertiaryContainer = ComposeColor(0xFF4B3D2C),
+                    background = ComposeColor(0xFFF4F5F1),
+                    onBackground = ComposeColor(0xFF252B28),
+                    surface = ComposeColor(0xFFFAFAF7),
+                    onSurface = ComposeColor(0xFF252B28),
+                    surfaceVariant = ComposeColor(0xFFE9ECE7),
+                    onSurfaceVariant = ComposeColor(0xFF5B655F),
+                    outline = ComposeColor(0xFFBBC4BC),
+                    error = ComposeColor(0xFFB65C54)
+                )
+            ) {
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                     BaqalatiApp(
                         db = database,
@@ -146,6 +171,7 @@ private val menuItems = listOf(
     MenuItem("الموردون", "حسابات الموردين والأرصدة المستحقة", "suppliers", "🚚"),
     MenuItem("الصندوق والسندات", "سندات القبض والصرف وربطها بالعميل أو المورد", "cash", "💵"),
     MenuItem("مصروفات النشاط التجاري", "تسجيل ومتابعة مصروفات البقالة والتشغيل", "expenses", "💸"),
+    MenuItem("سندات القيود اليومية", "إضافة قيد مدين ودائن ومتابعة سجل القيود", "journal_vouchers", "📒"),
     MenuItem("تحصيل وسداد الديون", "تحصيل أرصدة العملاء وسداد الموردين", "settlements", "🔄"),
     MenuItem("التقارير التفصيلية", "فواتير المبيعات والمشتريات وكشف الحساب والمصروفات", "reports", "📊"),
     MenuItem("بيانات وشعار البقالة", "اختيار اسم وشعار المحل وبيانات التواصل", "store", "🏪"),
@@ -443,7 +469,7 @@ fun BaqalatiApp(
                 onRefreshRevision = { revision++ },
                 modifier = Modifier.padding(padding),
                 onSaved = { text ->
-                    val nextScreen = if (screen == "products" || screen == "customers" || screen == "suppliers") screen else "home"
+                    val nextScreen = if (screen == "products" || screen == "customers" || screen == "suppliers" || screen == "journal_vouchers") screen else "home"
                     triggerOperationFeedback("عملية جديدة في $storeName", text, nextScreen)
                 }
             )
@@ -478,6 +504,7 @@ private fun HomeScreen(
                 "suppliers" -> "الموردون"
                 "cash" -> "الصندوق"
                 "expenses" -> "المصروفات"
+                "journal_vouchers" -> "القيود"
                 "settlements" -> "السداد"
                 "reports" -> "التقارير"
                 "store" -> "المحل"
@@ -1138,6 +1165,11 @@ private fun DataScreen(
     var expenseParty by remember(screen) { mutableStateOf("") }
     var expenseFromCash by remember(screen) { mutableStateOf(true) }
     var expenseNote by remember(screen) { mutableStateOf("") }
+    var journalDescription by remember(screen) { mutableStateOf("") }
+    var journalReference by remember(screen) { mutableStateOf("") }
+    var journalDebitAccount by remember(screen) { mutableStateOf("") }
+    var journalCreditAccount by remember(screen) { mutableStateOf("") }
+    var journalAmount by remember(screen) { mutableStateOf("") }
 
     var error by remember(screen) { mutableStateOf("") }
     var successMessage by remember(screen) { mutableStateOf("") }
@@ -2077,6 +2109,65 @@ private fun DataScreen(
                                 Text("${exp.title} [${exp.category}] — ${money(exp.amount)} ${exp.currencyCode}", fontWeight = FontWeight.Bold)
                                 if (exp.partyName.isNotBlank()) Text("الجهة: ${exp.partyName}")
                                 Text("${if (exp.fromCash) "مدفوع من الصندوق" else "مستحق / غير نقدي"} | ${exp.date}", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+
+                "journal_vouchers" -> {
+                    Text("سندات القيود اليومية", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
+                    Text("كل سند يُرحّل إلى دفتر اليومية بقيد متوازن: مدين ودائن. العملة المستخدمة حالياً هي الريال اليمني.")
+
+                    Field("بيان القيد *", journalDescription, { journalDescription = it })
+                    Field("رقم المرجع (اختياري)", journalReference, { journalReference = it })
+                    Field("الحساب المدين *", journalDebitAccount, { journalDebitAccount = it })
+                    Field("الحساب الدائن *", journalCreditAccount, { journalCreditAccount = it })
+                    Field("المبلغ بالريال اليمني *", journalAmount, { journalAmount = it })
+
+                    Button(
+                        onClick = {
+                            runCatching {
+                                val amountValue = journalAmount.toDoubleOrNull()
+                                    ?: error("أدخل مبلغ القيد بشكل صحيح")
+                                db.createJournalVoucher(
+                                    description = journalDescription,
+                                    reference = journalReference,
+                                    debitAccount = journalDebitAccount,
+                                    creditAccount = journalCreditAccount,
+                                    amount = amountValue
+                                )
+                            }.onSuccess { number ->
+                                journalDescription = ""
+                                journalReference = ""
+                                journalDebitAccount = ""
+                                journalCreditAccount = ""
+                                journalAmount = ""
+                                onSaved("تم ترحيل سند القيد $number بنجاح")
+                            }.onFailure {
+                                error = it.message ?: "تعذر حفظ سند القيد"
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("حفظ وترحيل سند القيد")
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                    Text("سجل سندات القيود", fontWeight = FontWeight.Bold)
+
+                    val vouchers = remember(revision) { db.journalVouchers() }
+                    if (vouchers.isEmpty()) {
+                        Text("لا توجد سندات قيود مسجلة حتى الآن")
+                    }
+                    vouchers.forEach { voucher ->
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(12.dp)) {
+                                Text("${voucher.number} — ${voucher.description}", fontWeight = FontWeight.Bold)
+                                Text("مدين: ${voucher.debitAccount}")
+                                Text("دائن: ${voucher.creditAccount}")
+                                Text("المبلغ: ${money(voucher.amount)} ريال يمني")
+                                if (voucher.reference.isNotBlank()) Text("المرجع: ${voucher.reference}")
+                                Text(voucher.date, style = MaterialTheme.typography.bodySmall)
                             }
                         }
                     }

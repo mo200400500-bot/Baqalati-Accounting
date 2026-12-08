@@ -8,7 +8,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.db", null, 8) {
+class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.db", null, 9) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE products(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,sku TEXT NOT NULL DEFAULT '',category TEXT NOT NULL DEFAULT 'عام',unit TEXT NOT NULL DEFAULT 'حبة',cost REAL NOT NULL DEFAULT 0,price REAL NOT NULL DEFAULT 0,qty REAL NOT NULL DEFAULT 0,min_qty REAL NOT NULL DEFAULT 0,active INTEGER NOT NULL DEFAULT 1)")
         db.execSQL("CREATE TABLE product_units(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id INTEGER NOT NULL,unit_name TEXT NOT NULL,factor REAL NOT NULL DEFAULT 1,price REAL NOT NULL DEFAULT 0,barcode TEXT NOT NULL DEFAULT '',FOREIGN KEY(product_id) REFERENCES products(id))")
@@ -18,6 +18,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         db.execSQL("CREATE TABLE stock_movements(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id INTEGER NOT NULL,qty_change REAL NOT NULL,unit_cost REAL NOT NULL,source TEXT NOT NULL,source_id INTEGER NOT NULL,created_at TEXT NOT NULL)")
         db.execSQL("CREATE TABLE cash_entries(id INTEGER PRIMARY KEY AUTOINCREMENT,type TEXT NOT NULL,amount REAL NOT NULL,note TEXT NOT NULL,source TEXT NOT NULL DEFAULT 'MANUAL',source_id INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL,party_id INTEGER,party_type TEXT)")
         db.execSQL("CREATE TABLE journal_entries(id INTEGER PRIMARY KEY AUTOINCREMENT,source TEXT NOT NULL,source_id INTEGER NOT NULL,account TEXT NOT NULL,debit REAL NOT NULL DEFAULT 0,credit REAL NOT NULL DEFAULT 0,created_at TEXT NOT NULL)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS journal_vouchers(id INTEGER PRIMARY KEY AUTOINCREMENT,number TEXT NOT NULL UNIQUE,description TEXT NOT NULL,reference TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS expenses(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT NOT NULL,category TEXT NOT NULL DEFAULT 'مصروفات عامة',amount REAL NOT NULL,party_name TEXT NOT NULL DEFAULT '',from_cash INTEGER NOT NULL DEFAULT 1,note TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS currencies(code TEXT PRIMARY KEY,name TEXT NOT NULL,rate_to_yer REAL NOT NULL DEFAULT 1,active INTEGER NOT NULL DEFAULT 1)")
         db.execSQL("INSERT OR IGNORE INTO currencies(code,name,rate_to_yer) VALUES('YER','ريال يمني',1),('SAR','ريال سعودي',140),('USD','دولار أمريكي',530)")
@@ -116,6 +117,9 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         if (oldVersion < 8) {
             db.execSQL("CREATE TABLE IF NOT EXISTS annual_opening_balances(id INTEGER PRIMARY KEY AUTOINCREMENT,fiscal_year INTEGER NOT NULL,account_type TEXT NOT NULL,account_id INTEGER,currency_code TEXT NOT NULL,quantity REAL NOT NULL DEFAULT 0,amount REAL NOT NULL,base_amount REAL NOT NULL,created_at TEXT NOT NULL,UNIQUE(fiscal_year,account_type,account_id,currency_code))")
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_annual_opening_year ON annual_opening_balances(fiscal_year,account_type)")
+        }
+        if (oldVersion < 9) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS journal_vouchers(id INTEGER PRIMARY KEY AUTOINCREMENT,number TEXT NOT NULL UNIQUE,description TEXT NOT NULL,reference TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL)")
         }
     }
 
@@ -919,6 +923,79 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         })
     }
 
+
+    fun createJournalVoucher(
+        description: String,
+        reference: String,
+        debitAccount: String,
+        creditAccount: String,
+        amount: Double
+    ): String {
+        val cleanDescription = description.trim()
+        val cleanDebit = debitAccount.trim()
+        val cleanCredit = creditAccount.trim()
+
+        require(cleanDescription.isNotBlank()) { "أدخل بيان القيد" }
+        require(cleanDebit.isNotBlank() && cleanCredit.isNotBlank()) { "أدخل الحساب المدين والدائن" }
+        require(!cleanDebit.equals(cleanCredit, ignoreCase = true)) { "لا يمكن أن يكون الحساب المدين هو نفسه الدائن" }
+        require(amount > 0.0 && amount.isFinite()) { "أدخل مبلغاً صحيحاً أكبر من صفر" }
+
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val stamp = now()
+            val number = "JV" + System.currentTimeMillis().toString()
+            val voucherId = db.insertOrThrow("journal_vouchers", null, values {
+                put("number", number)
+                put("description", cleanDescription)
+                put("reference", reference.trim())
+                put("created_at", stamp)
+            })
+
+            journal(db, "MANUAL_VOUCHER", voucherId, cleanDebit, amount, 0.0, stamp)
+            journal(db, "MANUAL_VOUCHER", voucherId, cleanCredit, 0.0, amount, stamp)
+            assertBalanced(db, "MANUAL_VOUCHER", voucherId)
+
+            db.setTransactionSuccessful()
+            return number
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun journalVouchers(): List<JournalVoucher> =
+        readableDatabase.rawQuery(
+            """SELECT v.id,v.number,v.description,v.reference,v.created_at,
+                (SELECT account FROM journal_entries
+                 WHERE source='MANUAL_VOUCHER' AND source_id=v.id AND debit>0
+                 ORDER BY id LIMIT 1),
+                (SELECT account FROM journal_entries
+                 WHERE source='MANUAL_VOUCHER' AND source_id=v.id AND credit>0
+                 ORDER BY id LIMIT 1),
+                (SELECT debit FROM journal_entries
+                 WHERE source='MANUAL_VOUCHER' AND source_id=v.id AND debit>0
+                 ORDER BY id LIMIT 1)
+                FROM journal_vouchers v ORDER BY v.id DESC LIMIT 100""",
+            null
+        ).use { c ->
+            buildList {
+                while (c.moveToNext()) {
+                    add(
+                        JournalVoucher(
+                            id = c.getLong(0),
+                            number = c.getString(1),
+                            description = c.getString(2),
+                            reference = c.getString(3),
+                            date = c.getString(4),
+                            debitAccount = c.getString(5) ?: "",
+                            creditAccount = c.getString(6) ?: "",
+                            amount = c.getDouble(7)
+                        )
+                    )
+                }
+            }
+        }
+
     fun settleParty(partyId: Long, amount: Double, currencyCode: String = "YER", exchangeRate: Double = 1.0) {
         addCash(
             type = run {
@@ -1330,6 +1407,17 @@ data class ExpenseEntry(
     val date: String,
     val currencyCode: String = "YER",
     val exchangeRate: Double = 1.0
+)
+
+data class JournalVoucher(
+    val id: Long,
+    val number: String,
+    val description: String,
+    val reference: String,
+    val date: String,
+    val debitAccount: String,
+    val creditAccount: String,
+    val amount: Double
 )
 
 data class JournalEntry(
