@@ -1582,8 +1582,8 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         }
     }
 
-    fun annualClosings(): List> {
-        val result = mutableListOf>()
+    fun annualClosings(): List<Map<String, Any>> {
+        val result = mutableListOf<Map<String, Any>>()
         readableDatabase.rawQuery("SELECT fiscal_year,period_start,period_end,closed_at,sales,purchases,net_profit,cash_balance,stock_value,customer_debt,supplier_debt FROM annual_closings ORDER BY fiscal_year DESC", null).use { c ->
             while (c.moveToNext()) result.add(mapOf<String, Any>(
                 "year" to c.getInt(0), "from" to c.getString(1), "to" to c.getString(2), "closedAt" to c.getString(3),
@@ -1594,8 +1594,8 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         return result
     }
 
-    fun annualOpeningBalances(fiscalYear: Int): List> {
-        val rows = mutableListOf>()
+    fun annualOpeningBalances(fiscalYear: Int): List<Map<String, Any>> {
+        val rows = mutableListOf<Map<String, Any>>()
         readableDatabase.rawQuery(
             "SELECT account_type,account_id,currency_code,quantity,amount,base_amount FROM annual_opening_balances WHERE fiscal_year=? ORDER BY account_type,currency_code,account_id",
             arrayOf(fiscalYear.toString())

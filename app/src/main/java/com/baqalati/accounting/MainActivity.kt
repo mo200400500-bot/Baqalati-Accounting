@@ -26,6 +26,7 @@ import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -40,8 +41,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.ReceiptLong
-import androidx.compose.material.icons.automirrored.filled.TrendingUp
+
+
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
@@ -51,6 +52,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -402,7 +404,7 @@ private fun qtyText(value: Double): String =
 private fun formatInvoiceTotalWithCurrency(total: Double, currencyCode: String): String =
     "${money(total)} ${currencyLabel(currencyCode)}"
 
-private fun showCenteredError(context: Context, message: String) {
+private fun showMainActivityCenteredError(context: Context, message: String) {
     val cleanMessage = message.trim().ifBlank { "حدث خطأ غير متوقع" }
     val activity = context as? Activity
     if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
@@ -499,7 +501,7 @@ private fun showCenteredError(context: Context, message: String) {
 }
 
 @Composable
-private fun CenteredErrorDialog(
+private fun MainActivityCenteredErrorDialog(
     message: String,
     onDismiss: () -> Unit
 ) {
@@ -580,16 +582,16 @@ private fun isValidInvoiceDate(dateStr: String): Boolean {
     }.getOrDefault(false)
 }
 
-private data class StoreBranding(
+private data class StoreBrandingData(
     val storeName: String = "بقالة الجنوبي التجارية",
     val phone: String = "",
     val address: String = "",
     val notes: String = "شكراً لتعاملكم معنا"
 )
 
-private fun loadStoreBranding(context: Context): StoreBranding {
+private fun loadStoreBranding(context: Context): StoreBrandingData {
     val prefs = context.getSharedPreferences("baqalati_store_branding", Context.MODE_PRIVATE)
-    return StoreBranding(
+    return StoreBrandingData(
         storeName = prefs.getString("store_name", "بقالة الجنوبي التجارية").orEmpty().ifBlank { "بقالة الجنوبي التجارية" },
         phone = prefs.getString("store_phone", "").orEmpty(),
         address = prefs.getString("store_address", "").orEmpty(),
@@ -597,7 +599,7 @@ private fun loadStoreBranding(context: Context): StoreBranding {
     )
 }
 
-private fun saveStoreBranding(context: Context, branding: StoreBranding) {
+private fun saveStoreBranding(context: Context, branding: StoreBrandingData) {
     context.getSharedPreferences("baqalati_store_branding", Context.MODE_PRIVATE)
         .edit()
         .putString("store_name", branding.storeName.trim().ifBlank { "بقالة الجنوبي التجارية" })
@@ -625,7 +627,7 @@ private fun renderViewToBitmap(view: View, widthPx: Int): Bitmap {
 
 private fun buildReceiptPaperView(
     context: Context,
-    branding: StoreBranding,
+    branding: StoreBrandingData,
     docTitle: String,
     docNumber: String,
     dateText: String,
@@ -881,7 +883,7 @@ private fun PrintableDocumentDialog(
     title: String,
     baseFileName: String,
     plainTextFallback: String,
-    paperViewFactory: (Context, StoreBranding) -> View,
+    paperViewFactory: (Context, StoreBrandingData) -> View,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -948,7 +950,7 @@ private fun PrintableDocumentDialog(
                             renderViewToBitmap(paperView, previewWidthPx)
                         }
                         androidx.compose.foundation.Image(
-                            bitmap = androidx.compose.ui.graphics.asImageBitmap(previewBitmap),
+                            bitmap = previewBitmap.asImageBitmap(),
                             contentDescription = "معاينة الإيصال",
                             modifier = Modifier
                                 .fillMaxWidth(if (paperWidthMm == 58) 0.72f else 0.95f)
@@ -972,7 +974,7 @@ private fun PrintableDocumentDialog(
                                 statusMessage = "تم حفظ صورة الإيصال (${paperWidthMm}mm) بنجاح"
                                 shareFileUri(context, uri, "image/png", "طباعة أو مشاركة صورة الإيصال")
                             }.onFailure {
-                                showCenteredError(context, it.message ?: "تعذر إنشاء صورة الإيصال")
+                                showMainActivityCenteredError(context, it.message ?: "تعذر إنشاء صورة الإيصال")
                             }
                         },
                         modifier = Modifier.weight(1f)
@@ -992,7 +994,7 @@ private fun PrintableDocumentDialog(
                                 statusMessage = "تم إنشاء ملف PDF (${paperWidthMm}mm) بنجاح"
                                 shareFileUri(context, pdfUri, "application/pdf", "مشاركة أو طباعة PDF")
                             }.onFailure {
-                                showCenteredError(context, it.message ?: "تعذر إنشاء ملف PDF")
+                                showMainActivityCenteredError(context, it.message ?: "تعذر إنشاء ملف PDF")
                             }
                         },
                         modifier = Modifier.weight(1f)
@@ -1011,7 +1013,7 @@ private fun PrintableDocumentDialog(
                                 cm.setPrimaryClip(ClipData.newPlainText(title, plainTextFallback))
                                 statusMessage = "تم نسخ النص إلى الحافظة"
                             }.onFailure {
-                                showCenteredError(context, "تعذر النسخ إلى الحافظة")
+                                showMainActivityCenteredError(context, "تعذر النسخ إلى الحافظة")
                             }
                         },
                         modifier = Modifier.weight(1f)
@@ -1091,7 +1093,7 @@ private fun StoreBrandingDialog(
                     }
                     Button(
                         onClick = {
-                            saveStoreBranding(context, StoreBranding(storeName, phone, address, notes))
+                            saveStoreBranding(context, StoreBrandingData(storeName, phone, address, notes))
                             onSaved()
                             onDismiss()
                         },
@@ -1179,8 +1181,8 @@ private fun BaqalatiApp(
             NavItem("purchase", "شراء", Icons.Default.ShoppingCart),
             NavItem("cash", "الخزينة", Icons.Default.AccountBalanceWallet),
             NavItem("expenses", "المصروفات", Icons.Default.Payments),
-            NavItem("ledger", "القيود", Icons.AutoMirrored.Filled.ReceiptLong),
-            NavItem("reports", "التقارير", Icons.AutoMirrored.Filled.TrendingUp)
+            NavItem("ledger", "القيود", Icons.Default.ReceiptLong),
+            NavItem("reports", "التقارير", Icons.Default.TrendingUp)
         )
     }
 
@@ -1349,7 +1351,7 @@ private fun BaqalatiApp(
         )
     }
 
-    CenteredErrorDialog(
+    MainActivityCenteredErrorDialog(
         message = globalDialogError,
         onDismiss = { globalDialogError = "" }
     )
@@ -1482,7 +1484,7 @@ private fun BaqalatiApp(
                         NavItem("products", "الأصناف", Icons.Default.Inventory2),
                         NavItem("sale", "بيع", Icons.Default.PointOfSale),
                         NavItem("parties", "الحسابات", Icons.Default.People),
-                        NavItem("reports", "التقارير", Icons.AutoMirrored.Filled.TrendingUp)
+                        NavItem("reports", "التقارير", Icons.Default.TrendingUp)
                     )
                     NavigationBar(containerColor = SurfacePure) {
                         quickTabs.forEach { item ->
@@ -1710,8 +1712,8 @@ private fun DashboardScreen(
                 Triple("parties", "العملاء والموردون", Icons.Default.People),
                 Triple("cash", "الخزينة والسندات", Icons.Default.AccountBalanceWallet),
                 Triple("expenses", "المصروفات", Icons.Default.Payments),
-                Triple("ledger", "القيود والحركات", Icons.AutoMirrored.Filled.ReceiptLong),
-                Triple("reports", "التقارير والختام", Icons.AutoMirrored.Filled.TrendingUp)
+                Triple("ledger", "القيود والحركات", Icons.Default.ReceiptLong),
+                Triple("reports", "التقارير والختام", Icons.Default.TrendingUp)
             )
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 quickActions.chunked(if (isWideScreen) 3 else 2).forEach { rowItems ->
