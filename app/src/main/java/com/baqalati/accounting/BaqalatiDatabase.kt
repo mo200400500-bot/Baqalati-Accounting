@@ -240,7 +240,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                    COALESCE((SELECT GROUP_CONCAT(pr2.name || CASE WHEN COALESCE(ii.unit_name,'')<>'' THEN ' (' || ii.unit_name || ')' ELSE '' END || ' × ' || ii.qty, ' + ')
                              FROM invoice_items ii JOIN products pr2 ON pr2.id=ii.product_id
                              WHERE ii.invoice_id=i.id), pr.name) AS items_summary,
-                   i.qty,i.unit_price,i.total,i.paid,i.created_at,i.currency_code,i.exchange_rate
+                   i.qty,i.unit_price,i.total,i.paid,i.created_at,i.currency_code,i.exchange_rate,i.party_id
             FROM invoices i
             LEFT JOIN parties p ON p.id=i.party_id
             JOIN products pr ON pr.id=i.product_id
@@ -252,7 +252,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                    COALESCE((SELECT GROUP_CONCAT(pr2.name || CASE WHEN COALESCE(ii.unit_name,'')<>'' THEN ' (' || ii.unit_name || ')' ELSE '' END || ' × ' || ii.qty, ' + ')
                              FROM invoice_items ii JOIN products pr2 ON pr2.id=ii.product_id
                              WHERE ii.invoice_id=i.id), pr.name) AS items_summary,
-                   i.qty,i.unit_price,i.total,i.paid,i.created_at,i.currency_code,i.exchange_rate
+                   i.qty,i.unit_price,i.total,i.paid,i.created_at,i.currency_code,i.exchange_rate,i.party_id
             FROM invoices i
             LEFT JOIN parties p ON p.id=i.party_id
             JOIN products pr ON pr.id=i.product_id
@@ -267,11 +267,60 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                     Invoice(
                         c.getLong(0), c.getString(1), c.getString(2), c.getString(3),
                         c.getString(4), c.getDouble(5), c.getDouble(6), c.getDouble(7),
-                        c.getDouble(8), c.getString(9), c.getString(10), c.getDouble(11)
+                        c.getDouble(8), c.getString(9), c.getString(10), c.getDouble(11),
+                        if (c.isNull(12)) null else c.getLong(12)
                     )
                 )
             }
         }
+    }
+
+    fun getInvoiceForEdit(invoiceId: Long): EditableInvoice {
+        val db = readableDatabase
+        val header = db.rawQuery(
+            "SELECT id, number, type, party_id, paid, currency_code, exchange_rate FROM invoices WHERE id=?",
+            arrayOf(invoiceId.toString())
+        ).use { c ->
+            if (!c.moveToFirst()) error("الفاتورة غير موجودة")
+            EditableInvoice(
+                id = c.getLong(0),
+                number = c.getString(1),
+                type = c.getString(2),
+                partyId = if (c.isNull(3)) null else c.getLong(3),
+                paid = c.getDouble(4),
+                currencyCode = c.getString(5),
+                exchangeRate = c.getDouble(6),
+                lines = emptyList()
+            )
+        }
+        val lines = db.rawQuery(
+            """
+            SELECT ii.product_id, pr.name, COALESCE(NULLIF(ii.unit_name,''), pr.unit) AS u_name,
+                   ii.qty, ii.unit_price,
+                   COALESCE((SELECT pu.factor FROM product_units pu WHERE pu.product_id=ii.product_id AND pu.unit_name=ii.unit_name LIMIT 1), 1.0) AS factor
+            FROM invoice_items ii
+            JOIN products pr ON pr.id = ii.product_id
+            WHERE ii.invoice_id=?
+            ORDER BY ii.id ASC
+            """.trimIndent(),
+            arrayOf(invoiceId.toString())
+        ).use { c ->
+            buildList {
+                while (c.moveToNext()) {
+                    add(
+                        InvoiceDraftLine(
+                            productId = c.getLong(0),
+                            productName = c.getString(1),
+                            unit = c.getString(2),
+                            qty = c.getDouble(3),
+                            unitPrice = c.getDouble(4),
+                            unitFactor = c.getDouble(5).let { if (it > 0) it else 1.0 }
+                        )
+                    )
+                }
+            }
+        }
+        return header.copy(lines = lines)
     }
 
     fun cashEntries(allRecords: Boolean = false): List<CashEntry> {
@@ -460,12 +509,14 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
     fun dashboard(): Dashboard {
         val db = readableDatabase
         return Dashboard(
-            db.scalar("SELECT COALESCE(SUM(qty*cost),0) FROM products WHERE active=1"),
-            db.scalar("SELECT COALESCE(SUM(CASE WHEN type='IN' THEN amount*exchange_rate ELSE -amount*exchange_rate END),0) FROM cash_entries"),
-            db.scalar("SELECT COALESCE(SUM(total*exchange_rate),0) FROM invoices WHERE type='SALE' AND date(created_at)=date('now','localtime')"),
-            db.scalar("SELECT COALESCE(SUM(balance),0) FROM parties WHERE type='CUSTOMER'"),
-            db.scalar("SELECT COALESCE(SUM(balance),0) FROM parties WHERE type='SUPPLIER'"),
-            db.scalar("SELECT COUNT(*) FROM products WHERE active=1 AND qty<=min_qty").toInt()
+            stockValue = db.scalar("SELECT COALESCE(SUM(qty*cost),0) FROM products WHERE active=1"),
+            cash = db.scalar("SELECT COALESCE(SUM(CASE WHEN type='IN' THEN amount*exchange_rate ELSE -amount*exchange_rate END),0) FROM cash_entries"),
+            todaySales = db.scalar("SELECT COALESCE(SUM(total*exchange_rate),0) FROM invoices WHERE type='SALE' AND date(created_at)=date('now','localtime')"),
+            customerDebt = db.scalar("SELECT COALESCE(SUM(balance),0) FROM parties WHERE type='CUSTOMER'"),
+            supplierDebt = db.scalar("SELECT COALESCE(SUM(balance),0) FROM parties WHERE type='SUPPLIER'"),
+            lowStock = db.scalar("SELECT COUNT(*) FROM products WHERE active=1 AND qty<=min_qty").toInt(),
+            totalStockQty = db.scalar("SELECT COALESCE(SUM(qty),0) FROM products WHERE active=1"),
+            todayCreditSalesQty = db.scalar("SELECT COALESCE(SUM(qty),0) FROM invoices WHERE type='SALE' AND (total - paid) > 0.0001 AND date(created_at)=date('now','localtime')")
         )
     }
 
@@ -837,7 +888,6 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                 })
             }
 
-            // خصم المخزون في فواتير البيع (نقداً أو بالآجل) وزيادته في فواتير الشراء
             resolved.groupBy { it.productId }.forEach { (productId, productLines) ->
                 val first = productLines.first()
                 val productBaseQty = productLines.sumOf { it.baseQty }
@@ -911,6 +961,244 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         return invoiceNumber
     }
 
+    fun updateMultiItemInvoice(
+        invoiceId: Long,
+        partyId: Long?,
+        lines: List<InvoiceDraftLine>,
+        paid: Double,
+        currencyCode: String = "YER",
+        exchangeRate: Double = 1.0
+    ): String {
+        require(lines.isNotEmpty()) { "أضف صنفاً واحداً على الأقل للفاتورة" }
+        require(paid >= 0) { "المبلغ المدفوع غير صحيح" }
+        require(currencyCode in setOf("YER", "SAR", "USD") && exchangeRate > 0.0) { "العملة أو سعر الصرف غير صحيح" }
+
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val oldInv = db.rawQuery(
+                "SELECT number, type, party_id, total, paid, currency_code, exchange_rate FROM invoices WHERE id=?",
+                arrayOf(invoiceId.toString())
+            ).use { c ->
+                if (!c.moveToFirst()) error("الفاتورة المطلوب تعديلها غير موجودة")
+                object {
+                    val number = c.getString(0)
+                    val type = c.getString(1)
+                    val partyId = if (c.isNull(2)) null else c.getLong(2)
+                    val total = c.getDouble(3)
+                    val paid = c.getDouble(4)
+                    val currencyCode = c.getString(5)
+                    val exchangeRate = c.getDouble(6)
+                }
+            }
+
+            val invoiceNumber = oldInv.number
+            val type = oldInv.type
+            val customerOrSupplier = if (type == "SALE") "CUSTOMER" else "SUPPLIER"
+
+            if (partyId != null) {
+                db.rawQuery("SELECT id FROM parties WHERE id=? AND type=?", arrayOf(partyId.toString(), customerOrSupplier)).use {
+                    if (!it.moveToFirst()) error("الحساب المحدد غير صحيح")
+                }
+            }
+
+            db.rawQuery(
+                """
+                SELECT ii.product_id,
+                       ii.qty * COALESCE((SELECT pu.factor FROM product_units pu WHERE pu.product_id=ii.product_id AND pu.unit_name=ii.unit_name LIMIT 1), 1.0) AS base_qty
+                FROM invoice_items ii
+                WHERE ii.invoice_id=?
+                """.trimIndent(),
+                arrayOf(invoiceId.toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val pid = c.getLong(0)
+                    val oldBaseQty = c.getDouble(1)
+                    val revertDelta = if (type == "SALE") oldBaseQty else -oldBaseQty
+                    db.execSQL("UPDATE products SET qty = MAX(0, qty + ?) WHERE id=?", arrayOf(revertDelta, pid))
+                }
+            }
+
+            if (oldInv.partyId != null) {
+                val oldOutstanding = oldInv.total - oldInv.paid
+                db.execSQL("UPDATE parties SET balance = balance - ? WHERE id=?", arrayOf(oldOutstanding * oldInv.exchangeRate, oldInv.partyId))
+                adjustPartyCurrencyBalance(db, oldInv.partyId, oldInv.currencyCode, -oldOutstanding)
+            }
+
+            if (oldInv.paid > 0.0) {
+                val oldCashDelta = if (type == "SALE") -oldInv.paid else oldInv.paid
+                adjustCashAccount(db, oldInv.currencyCode, oldCashDelta)
+            }
+
+            db.delete("cash_entries", "source=? AND source_id=?", arrayOf(type, invoiceId.toString()))
+            db.delete("stock_movements", "source=? AND source_id=?", arrayOf(type, invoiceId.toString()))
+            db.delete("journal_entries", "source=? AND source_id=?", arrayOf(if (type == "SALE") "INVOICE_SALE" else "INVOICE_PURCHASE", invoiceId.toString()))
+            db.delete("invoice_items", "invoice_id=?", arrayOf(invoiceId.toString()))
+
+            var total = 0.0
+            var totalBaseQty = 0.0
+            var costTotal = 0.0
+            data class ResolvedLine(
+                val productId: Long,
+                val name: String,
+                val unitName: String,
+                val qty: Double,
+                val baseQty: Double,
+                val unitPrice: Double,
+                val oldCost: Double,
+                val oldQty: Double
+            )
+            val resolved = mutableListOf<ResolvedLine>()
+
+            for (line in lines) {
+                require(line.qty > 0 && line.unitPrice >= 0 && line.unitFactor > 0) { "الكمية والسعر والوحدة يجب أن تكون صحيحة لكل صنف" }
+                val p = db.rawQuery("SELECT name,cost,price,qty,unit FROM products WHERE id=? AND active=1", arrayOf(line.productId.toString())).use { c ->
+                    if (!c.moveToFirst()) error("أحد الأصناف غير موجود")
+                    val baseQty = line.qty * line.unitFactor
+                    ResolvedLine(
+                        productId = line.productId,
+                        name = c.getString(0),
+                        unitName = line.unit.ifBlank { c.getString(4) },
+                        qty = line.qty,
+                        baseQty = baseQty,
+                        unitPrice = line.unitPrice,
+                        oldCost = c.getDouble(1),
+                        oldQty = c.getDouble(3)
+                    )
+                }
+                val unitCost = p.oldCost * line.unitFactor
+                if (type == "SALE" && (line.unitPrice * exchangeRate) + 0.000001 < unitCost) {
+                    error("مرفوض: لا يمكن بيع (${p.name}) بسعر (${String.format(Locale.US, "%,.2f", line.unitPrice)}) أقل من سعر التكلفة (${String.format(Locale.US, "%,.2f", unitCost / exchangeRate)})")
+                }
+                total += line.qty * line.unitPrice
+                totalBaseQty += p.baseQty
+                costTotal += p.baseQty * p.oldCost
+                resolved.add(p)
+            }
+
+            if (type == "SALE") {
+                resolved.groupBy { it.productId }.forEach { (_, productLines) ->
+                    val requestedBaseQty = productLines.sumOf { it.baseQty }
+                    val availableQty = productLines.first().oldQty
+                    if (availableQty + 0.000001 < requestedBaseQty) {
+                        error("الكمية المتاحة من (${productLines.first().name}) غير كافية؛ المتاح $availableQty")
+                    }
+                }
+            }
+
+            if (partyId == null && paid + 0.000001 < total) {
+                error("اختر حساب العميل أو المورد لتسجيل المبلغ الآجل")
+            }
+            if (paid > total + 0.000001) {
+                error("المبلغ المدفوع أكبر من إجمالي الفاتورة")
+            }
+
+            val stamp = now()
+            val firstLine = resolved.first()
+            val avgUnitPrice = if (totalBaseQty > 0) total / totalBaseQty else firstLine.unitPrice
+
+            db.update(
+                "invoices",
+                values {
+                    if (partyId == null) putNull("party_id") else put("party_id", partyId)
+                    put("product_id", firstLine.productId)
+                    put("qty", totalBaseQty)
+                    put("unit_price", avgUnitPrice)
+                    put("total", total)
+                    put("paid", paid)
+                    put("cost_total", costTotal)
+                    put("currency_code", currencyCode)
+                    put("exchange_rate", exchangeRate)
+                },
+                "id=?",
+                arrayOf(invoiceId.toString())
+            )
+
+            for (item in resolved) {
+                db.insertOrThrow("invoice_items", null, values {
+                    put("invoice_id", invoiceId)
+                    put("product_id", item.productId)
+                    put("unit_name", item.unitName)
+                    put("qty", item.qty)
+                    put("unit_price", item.unitPrice)
+                    put("total", item.qty * item.unitPrice)
+                    put("cost_total", item.baseQty * item.oldCost)
+                })
+            }
+
+            resolved.groupBy { it.productId }.forEach { (productId, productLines) ->
+                val first = productLines.first()
+                val productBaseQty = productLines.sumOf { it.baseQty }
+                val change = if (type == "PURCHASE") productBaseQty else -productBaseQty
+                val purchaseValue = productLines.sumOf { it.qty * it.unitPrice * exchangeRate }
+                val weightedPurchaseCost = if (productBaseQty > 0) purchaseValue / productBaseQty else first.oldCost
+                val newCost = if (type == "PURCHASE" && first.oldQty + productBaseQty > 0) {
+                    ((first.oldQty * first.oldCost) + purchaseValue) / (first.oldQty + productBaseQty)
+                } else first.oldCost
+                db.update(
+                    "products",
+                    values {
+                        put("qty", (first.oldQty + change).coerceAtLeast(0.0))
+                        if (type == "PURCHASE") put("cost", newCost)
+                    },
+                    "id=?",
+                    arrayOf(productId.toString())
+                )
+                db.insertOrThrow("stock_movements", null, values {
+                    put("product_id", productId)
+                    put("qty_change", change)
+                    put("unit_cost", if (type == "PURCHASE") weightedPurchaseCost else first.oldCost)
+                    put("source", type)
+                    put("source_id", invoiceId)
+                    put("created_at", stamp)
+                })
+            }
+
+            if (partyId != null) {
+                val outstanding = total - paid
+                db.execSQL("UPDATE parties SET balance=balance+? WHERE id=?", arrayOf(outstanding * exchangeRate, partyId))
+                adjustPartyCurrencyBalance(db, partyId, currencyCode, outstanding)
+            }
+
+            if (paid > 0) {
+                db.insertOrThrow("cash_entries", null, values {
+                    put("type", if (type == "SALE") "IN" else "OUT")
+                    put("amount", paid)
+                    put("note", if (type == "SALE") "تحصيل فاتورة $invoiceNumber (معدلة)" else "سداد فاتورة $invoiceNumber (معدلة)")
+                    put("source", type)
+                    put("source_id", invoiceId)
+                    put("created_at", stamp)
+                    put("currency_code", currencyCode)
+                    put("exchange_rate", exchangeRate)
+                    if (partyId != null) {
+                        put("party_id", partyId)
+                        put("party_type", customerOrSupplier)
+                    }
+                })
+                val cashDelta = if (type == "SALE") paid else -paid
+                adjustCashAccount(db, currencyCode, cashDelta)
+            }
+
+            val cogsBase = costTotal * exchangeRate
+            if (type == "PURCHASE") {
+                journal(db, "INVOICE_PURCHASE", invoiceId, "INVENTORY", total * exchangeRate, 0.0, stamp)
+                journal(db, "INVOICE_PURCHASE", invoiceId, "CASH", 0.0, paid * exchangeRate, stamp)
+                journal(db, "INVOICE_PURCHASE", invoiceId, "SUPPLIERS_PAYABLE", 0.0, (total - paid) * exchangeRate, stamp)
+            } else {
+                journal(db, "INVOICE_SALE", invoiceId, "CASH", paid * exchangeRate, 0.0, stamp)
+                journal(db, "INVOICE_SALE", invoiceId, "CUSTOMERS_RECEIVABLE", (total - paid) * exchangeRate, 0.0, stamp)
+                journal(db, "INVOICE_SALE", invoiceId, "SALES_REVENUE", 0.0, total * exchangeRate, stamp)
+                journal(db, "INVOICE_SALE", invoiceId, "COST_OF_GOODS_SOLD", cogsBase, 0.0, stamp)
+                journal(db, "INVOICE_SALE", invoiceId, "INVENTORY", 0.0, cogsBase, stamp)
+            }
+            assertBalanced(db, if (type == "SALE") "INVOICE_SALE" else "INVOICE_PURCHASE", invoiceId)
+            db.setTransactionSuccessful()
+            return invoiceNumber
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     private fun journal(db: SQLiteDatabase, source: String, id: Long, account: String, debit: Double, credit: Double, stamp: String) {
         if (debit == 0.0 && credit == 0.0) return
         db.insertOrThrow("journal_entries", null, values {
@@ -922,7 +1210,6 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
             put("created_at", stamp)
         })
     }
-
 
     fun createJournalVoucher(
         description: String,
@@ -1167,11 +1454,6 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         }
     }
 
-    /**
-     * Saves the completed fiscal period and carries its closing balances forward as a reference
-     * snapshot for the next year. The live ledger remains cumulative; no duplicate journal entry
-     * is posted and no historical transaction or balance is deleted/reset.
-     */
     fun closeFiscalYear(fiscalYear: Int, periodStart: String, periodEnd: String): Boolean {
         require(fiscalYear in 2000..2100) { "السنة المالية غير صحيحة" }
         require(isValidIsoDate(periodStart) && isValidIsoDate(periodEnd)) { "صيغة فترة السنة غير صحيحة" }
@@ -1300,8 +1582,8 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         }
     }
 
-    fun annualClosings(): List<Map<String, Any>> {
-        val result = mutableListOf<Map<String, Any>>()
+    fun annualClosings(): List> {
+        val result = mutableListOf>()
         readableDatabase.rawQuery("SELECT fiscal_year,period_start,period_end,closed_at,sales,purchases,net_profit,cash_balance,stock_value,customer_debt,supplier_debt FROM annual_closings ORDER BY fiscal_year DESC", null).use { c ->
             while (c.moveToNext()) result.add(mapOf<String, Any>(
                 "year" to c.getInt(0), "from" to c.getString(1), "to" to c.getString(2), "closedAt" to c.getString(3),
@@ -1312,8 +1594,8 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         return result
     }
 
-    fun annualOpeningBalances(fiscalYear: Int): List<Map<String, Any>> {
-        val rows = mutableListOf<Map<String, Any>>()
+    fun annualOpeningBalances(fiscalYear: Int): List> {
+        val rows = mutableListOf>()
         readableDatabase.rawQuery(
             "SELECT account_type,account_id,currency_code,quantity,amount,base_amount FROM annual_opening_balances WHERE fiscal_year=? ORDER BY account_type,currency_code,account_id",
             arrayOf(fiscalYear.toString())
@@ -1325,7 +1607,6 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         }
         return rows
     }
-
 }
 
 data class ProductUnit(
@@ -1380,7 +1661,19 @@ data class Invoice(
     val paid: Double,
     val date: String,
     val currencyCode: String = "YER",
-    val exchangeRate: Double = 1.0
+    val exchangeRate: Double = 1.0,
+    val partyId: Long? = null
+)
+
+data class EditableInvoice(
+    val id: Long,
+    val number: String,
+    val type: String,
+    val partyId: Long?,
+    val paid: Double,
+    val currencyCode: String,
+    val exchangeRate: Double,
+    val lines: List<InvoiceDraftLine>
 )
 
 data class CashEntry(
@@ -1460,7 +1753,9 @@ data class Dashboard(
     val todaySales: Double,
     val customerDebt: Double,
     val supplierDebt: Double,
-    val lowStock: Int
+    val lowStock: Int,
+    val totalStockQty: Double = 0.0,
+    val todayCreditSalesQty: Double = 0.0
 )
 
 data class ReportSummary(
