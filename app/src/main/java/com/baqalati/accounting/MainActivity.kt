@@ -26,9 +26,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -39,6 +42,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -181,6 +185,68 @@ private val menuItems = listOf(
     MenuItem("النسخ الاحتياطي", "حفظ نسخة أو استعادة بيانات البقالة", "backup", "💾")
 )
 
+private data class ServiceVisualStyle(
+    val containerColor: ComposeColor,
+    val badgeColor: ComposeColor,
+    val accentColor: ComposeColor
+)
+
+private fun serviceStyleFor(screen: String): ServiceVisualStyle = when (screen) {
+    "products" -> ServiceVisualStyle(ComposeColor(0xFFE8F5E9), ComposeColor(0xFF2E7D32), ComposeColor(0xFF1B5E20))
+    "stock_movements" -> ServiceVisualStyle(ComposeColor(0xFFE3F2FD), ComposeColor(0xFF1565C0), ComposeColor(0xFF0D47A1))
+    "sale" -> ServiceVisualStyle(ComposeColor(0xFFE0F2F1), ComposeColor(0xFF00796B), ComposeColor(0xFF004D40))
+    "sales" -> ServiceVisualStyle(ComposeColor(0xFFE8EAF6), ComposeColor(0xFF3949AB), ComposeColor(0xFF1A237E))
+    "purchase" -> ServiceVisualStyle(ComposeColor(0xFFFFF3E0), ComposeColor(0xFFEF6C00), ComposeColor(0xFFE65100))
+    "purchases" -> ServiceVisualStyle(ComposeColor(0xFFFBE9E7), ComposeColor(0xFFD84315), ComposeColor(0xFFBF360C))
+    "customers" -> ServiceVisualStyle(ComposeColor(0xFFF3E5F5), ComposeColor(0xFF7B1FA2), ComposeColor(0xFF4A148C))
+    "suppliers" -> ServiceVisualStyle(ComposeColor(0xFFE1F5FE), ComposeColor(0xFF0277BD), ComposeColor(0xFF01579B))
+    "cash" -> ServiceVisualStyle(ComposeColor(0xFFE8F5E9), ComposeColor(0xFF388E3C), ComposeColor(0xFF1B5E20))
+    "expenses" -> ServiceVisualStyle(ComposeColor(0xFFFFEBEE), ComposeColor(0xFFC62828), ComposeColor(0xFFB71C1C))
+    "journal_vouchers" -> ServiceVisualStyle(ComposeColor(0xFFFFF8E1), ComposeColor(0xFFF9A825), ComposeColor(0xFFF57F17))
+    "settlements" -> ServiceVisualStyle(ComposeColor(0xFFE0F7FA), ComposeColor(0xFF00838F), ComposeColor(0xFF006064))
+    "reports" -> ServiceVisualStyle(ComposeColor(0xFFEDE7F6), ComposeColor(0xFF512DA8), ComposeColor(0xFF311B92))
+    "store" -> ServiceVisualStyle(ComposeColor(0xFFFCE4EC), ComposeColor(0xFFC2185B), ComposeColor(0xFF880E4F))
+    "settings" -> ServiceVisualStyle(ComposeColor(0xFFECEFF1), ComposeColor(0xFF455A64), ComposeColor(0xFF263238))
+    "annual_close" -> ServiceVisualStyle(ComposeColor(0xFFFFFDE7), ComposeColor(0xFFAFB42B), ComposeColor(0xFF827717))
+    else -> ServiceVisualStyle(ComposeColor(0xFFEFEBE9), ComposeColor(0xFF5D4037), ComposeColor(0xFF3E2723))
+}
+
+@Composable
+private fun ProductMiniBadge(productName: String, category: String = "", modifier: Modifier = Modifier) {
+    val palette = listOf(
+        ComposeColor(0xFF1B5E20) to ComposeColor(0xFFC8E6C9),
+        ComposeColor(0xFF0D47A1) to ComposeColor(0xFFBBDEFB),
+        ComposeColor(0xFF4A148C) to ComposeColor(0xFFE1BEE7),
+        ComposeColor(0xFFE65100) to ComposeColor(0xFFFFE0B2),
+        ComposeColor(0xFF006064) to ComposeColor(0xFFB2EBF2),
+        ComposeColor(0xFF880E4F) to ComposeColor(0xFFF8BBD0),
+        ComposeColor(0xFF33691E) to ComposeColor(0xFFDCEDC8)
+    )
+    val seed = (productName + category).hashCode().let { if (it < 0) -it else it }
+    val (fg, bg) = palette[seed % palette.size]
+    val initials = productName.trim()
+        .split(" ")
+        .filter { it.isNotBlank() }
+        .take(2)
+        .joinToString("") { it.take(1) }
+        .ifBlank { "ص" }
+
+    Box(
+        modifier = modifier
+            .size(38.dp)
+            .background(bg, RoundedCornerShape(10.dp))
+            .border(1.dp, fg.copy(alpha = 0.35f), RoundedCornerShape(10.dp)),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = initials,
+            color = fg,
+            fontWeight = FontWeight.Bold,
+            fontSize = 13.sp
+        )
+    }
+}
+
 private data class PendingInvoiceNotification(
     val phone: String = "",
     val text: String = "",
@@ -209,6 +275,7 @@ fun BaqalatiApp(
     var isLicensed by remember { mutableStateOf(isAppLicensed(context)) }
     var freeOpsUsed by remember { mutableIntStateOf(getFreeOperationsUsed(context)) }
     var showLicenseGate by remember { mutableStateOf(false) }
+    var editingInvoiceId by remember { mutableStateOf<Long?>(null) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -462,6 +529,13 @@ fun BaqalatiApp(
                 revision = revision,
                 lastNotifyPhone = lastNotifyPhone,
                 lastNotifyText = lastNotifyText,
+                editingInvoiceId = editingInvoiceId,
+                onStartEditInvoice = { invId, targetScreen ->
+                    editingInvoiceId = invId
+                    screen = targetScreen
+                    message = ""
+                },
+                onClearEditInvoice = { editingInvoiceId = null },
                 onUpdateNotify = { phoneVal, textVal ->
                     lastNotifyPhone = phoneVal
                     lastNotifyText = textVal
@@ -470,7 +544,11 @@ fun BaqalatiApp(
                 onRefreshRevision = { revision++ },
                 modifier = Modifier.padding(padding),
                 onSaved = { text ->
-                    val nextScreen = if (screen == "products" || screen == "customers" || screen == "suppliers" || screen == "journal_vouchers") screen else "home"
+                    val wasEditingInvoice = editingInvoiceId != null
+                    editingInvoiceId = null
+                    val nextScreen = if (wasEditingInvoice) {
+                        if (screen == "sale") "sales" else "purchases"
+                    } else if (screen == "products" || screen == "customers" || screen == "suppliers" || screen == "journal_vouchers") screen else "home"
                     triggerOperationFeedback("عملية جديدة في $storeName", text, nextScreen)
                 }
             )
@@ -579,7 +657,7 @@ private fun HomeScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 rowItems.forEach { (emoji, label, target) ->
-                    QuickActionCard(emoji, label, Modifier.weight(1f)) {
+                    QuickActionCard(emoji, label, target, Modifier.weight(1f)) {
                         onOpen(target)
                     }
                 }
@@ -601,6 +679,10 @@ private fun HomeScreen(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             MetricCard("قيمة المخزون", money(summary.stockValue), Modifier.weight(1f))
+            MetricCard("إجمالي كميات المخزون", qtyText(summary.totalStockQty), Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            MetricCard("كمية مبيعات الآجل اليوم", qtyText(summary.todayCreditSalesQty), Modifier.weight(1f))
             MetricCard("أصناف تحت حد المخزون", summary.lowStock.toString(), Modifier.weight(1f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -615,40 +697,51 @@ private fun HomeScreen(
         )
 
         menuItems.forEach { item ->
+            val style = serviceStyleFor(item.screen)
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .border(1.dp, style.badgeColor.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
                     .clickable { onOpen(item.screen) },
                 shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    containerColor = style.containerColor
                 )
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(item.icon, fontSize = 22.sp)
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .background(style.badgeColor, RoundedCornerShape(12.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(item.icon, fontSize = 21.sp, color = ComposeColor.White)
+                    }
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
                             item.title,
                             fontWeight = FontWeight.Bold,
-                            style = MaterialTheme.typography.titleMedium
+                            style = MaterialTheme.typography.titleMedium,
+                            color = style.accentColor
                         )
                         Spacer(Modifier.height(3.dp))
                         Text(
                             item.description,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                     Text(
                         "‹",
                         fontSize = 26.sp,
-                        color = MaterialTheme.colorScheme.primary
+                        fontWeight = FontWeight.Bold,
+                        color = style.accentColor
                     )
                 }
             }
@@ -694,29 +787,40 @@ private fun MetricCard(
 private fun QuickActionCard(
     symbol: String,
     label: String,
+    screenKey: String,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val style = serviceStyleFor(screenKey)
     Card(
-        modifier = modifier.clickable(onClick = onClick),
+        modifier = modifier
+            .border(1.dp, style.badgeColor.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.tertiaryContainer
+            containerColor = style.containerColor
         )
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 12.dp, horizontal = 4.dp),
+                .padding(vertical = 10.dp, horizontal = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text(symbol, fontSize = 21.sp)
-            Spacer(Modifier.height(5.dp))
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .background(style.badgeColor, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(symbol, fontSize = 18.sp, color = ComposeColor.White)
+            }
+            Spacer(Modifier.height(6.dp))
             Text(
                 label,
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onTertiaryContainer
+                color = style.accentColor
             )
         }
     }
@@ -1086,6 +1190,9 @@ private fun DataScreen(
     revision: Int,
     lastNotifyPhone: String,
     lastNotifyText: String,
+    editingInvoiceId: Long? = null,
+    onStartEditInvoice: (Long, String) -> Unit = { _, _ -> },
+    onClearEditInvoice: () -> Unit = {},
     onUpdateNotify: (String, String) -> Unit,
     onSetPendingInvoiceNotify: (PendingInvoiceNotification?) -> Unit,
     onRefreshRevision: () -> Unit,
@@ -1589,10 +1696,30 @@ private fun DataScreen(
                 }
 
                 "sale", "purchase" -> {
+                    LaunchedEffect(editingInvoiceId, screen) {
+                        val editId = editingInvoiceId
+                        if (editId != null && (screen == "sale" || screen == "purchase")) {
+                            runCatching { db.getInvoiceForEdit(editId) }.onSuccess { loaded ->
+                                invoiceCurrency = loaded.currencyCode
+                                invoiceLines = loaded.lines
+                                paid = qtyText(loaded.paid)
+                                selectedParty = partyList.firstOrNull { it.id == loaded.partyId }
+                                selectedProduct = null
+                                error = ""
+                            }.onFailure {
+                                error = it.message ?: "تعذر تحميل الفاتورة للتعديل"
+                            }
+                        }
+                    }
                     Text(
-                        if (isSale) "فاتورة بيع جديدة (كاشير شجرة الأصناف والوحدات)" else "فاتورة شراء جديدة",
+                        if (editingInvoiceId != null) {
+                            if (isSale) "تعديل فاتورة مبيعات" else "تعديل فاتورة مشتريات"
+                        } else {
+                            if (isSale) "فاتورة بيع جديدة (كاشير شجرة الأصناف والوحدات)" else "فاتورة شراء جديدة"
+                        },
                         fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.titleLarge
+                        style = MaterialTheme.typography.titleLarge,
+                        color = if (editingInvoiceId != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                     )
                     Text("عملة الفاتورة", fontWeight = FontWeight.Bold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1766,18 +1893,28 @@ private fun DataScreen(
                     if (invoiceLines.isNotEmpty()) {
                         Text("الأصناف المضافة في الفاتورة (${invoiceLines.size})", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                         invoiceLines.forEachIndexed { index, line ->
+                            val matchedProd = products.firstOrNull { it.id == line.productId }
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    ProductMiniBadge(
+                                        productName = line.productName,
+                                        category = matchedProd?.category.orEmpty()
+                                    )
                                     Column(Modifier.weight(1f)) {
                                         Text("${index + 1}. ${line.productName} [${line.unit}]", fontWeight = FontWeight.Bold)
-                                        Text("الكمية: ${qtyText(line.qty)} × ${money(line.unitPrice)} = ${money(line.qty * line.unitPrice)}")
+                                        Text(
+                                            "الكمية: ${qtyText(line.qty)} × ${money(line.unitPrice)} = ${money(line.qty * line.unitPrice)}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
                                     }
                                     TextButton(onClick = {
                                         invoiceLines = invoiceLines.toMutableList().also { it.removeAt(index) }
@@ -1872,14 +2009,26 @@ private fun DataScreen(
                             }
                             val invTotal = linesToSave.sumOf { it.qty * it.unitPrice }
                             val paidAmt = if (isCashSale) invTotal else (paid.toDoubleOrNull() ?: error("المبلغ المدفوع غير صحيح"))
-                            val number = db.createMultiItemInvoice(
-                                type = if (isSale) "SALE" else "PURCHASE",
-                                partyId = selectedParty?.id,
-                                lines = linesToSave,
-                                paid = paidAmt,
-                                currencyCode = invoiceCurrency,
-                                exchangeRate = rateFor(invoiceCurrency)
-                            )
+                            val activeEditId = editingInvoiceId
+                            val number = if (activeEditId != null) {
+                                db.updateMultiItemInvoice(
+                                    invoiceId = activeEditId,
+                                    partyId = selectedParty?.id,
+                                    lines = linesToSave,
+                                    paid = paidAmt,
+                                    currencyCode = invoiceCurrency,
+                                    exchangeRate = rateFor(invoiceCurrency)
+                                )
+                            } else {
+                                db.createMultiItemInvoice(
+                                    type = if (isSale) "SALE" else "PURCHASE",
+                                    partyId = selectedParty?.id,
+                                    lines = linesToSave,
+                                    paid = paidAmt,
+                                    currencyCode = invoiceCurrency,
+                                    exchangeRate = rateFor(invoiceCurrency)
+                                )
+                            }
                             Triple(number, linesToSave, Pair(paidAmt, invTotal))
                         }.onSuccess { (number, savedLines, amounts) ->
                             val (paidAmt, invTotal) = amounts
@@ -1950,9 +2099,23 @@ private fun DataScreen(
                     val list = remember(revision, screen) { db.invoices(if (screen == "sales") "SALE" else "PURCHASE") }
                     Text("آخر الفواتير (${list.size})", fontWeight = FontWeight.Bold)
                     list.forEach { inv ->
-                        Card(Modifier.fillMaxWidth()) {
-                            Column(Modifier.padding(12.dp)) {
-                                Text(inv.number, fontWeight = FontWeight.Bold)
+                        Card(
+                            Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                        ) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(inv.number, fontWeight = FontWeight.Bold)
+                                    OutlinedButton(onClick = {
+                                        onStartEditInvoice(inv.id, if (screen == "sales") "sale" else "purchase")
+                                    }) {
+                                        Text("تعديل الفاتورة")
+                                    }
+                                }
                                 Text(inv.product)
                                 Text("${inv.party.ifBlank { "بدون حساب" }} | ${inv.date}")
                                 Text("الإجمالي ${money(inv.total)} ${inv.currencyCode} — المدفوع ${money(inv.paid)} — المتبقي ${money(inv.total - inv.paid)}")
@@ -2232,7 +2395,9 @@ private fun DataScreen(
                     if (showSettlementSearch) {
                         AlertDialog(
                             onDismissRequest = { showSettlementSearch = false },
-                            title = { Text(if (settlementType == "CUSTOMER") "البحث عن عميل" else "البحث عن مورد") },
+                            containerColor = ComposeColor(0xFFE8F5E9),
+                            titleContentColor = ComposeColor(0xFF1B5E20),
+                            title = { Text(if (settlementType == "CUSTOMER") "البحث عن عميل" else "البحث عن مورد", fontWeight = FontWeight.Bold) },
                             text = {
                                 Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Field("الاسم أو رقم الهاتف", settlementSearch, { settlementSearch = it })
