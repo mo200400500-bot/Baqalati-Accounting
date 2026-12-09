@@ -44,6 +44,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 
 
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.*
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
@@ -1155,6 +1156,7 @@ private fun importDatabaseFromUri(context: Context, db: BaqalatiDatabase, source
     db.writableDatabase
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BaqalatiApp(
     db: BaqalatiDatabase,
@@ -2095,7 +2097,7 @@ private fun ProductsScreen(
                             val isEditing = editingProduct != null
                             val savedName = name.trim()
                             runCatching {
-                                if (isEditing) {
+                                if (editingProduct != null) {
                                     db.updateProduct(
                                         id = editingProduct!!.id,
                                         name = savedName,
@@ -2136,10 +2138,10 @@ private fun ProductsScreen(
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(if (isEditing) "حفظ التعديلات" else "حفظ الصنف")
+                        Text(if (editingProduct != null) "حفظ التعديلات" else "حفظ الصنف")
                     }
 
-                    if (isEditing) {
+                    if (editingProduct != null) {
                         OutlinedButton(
                             onClick = {
                                 editingProduct = null
@@ -2499,10 +2501,10 @@ private fun PartiesScreen(
         }
 
         selectedPartyForStatement?.let { targetParty ->
-            val statementEntries = remember(targetParty.id, refreshKey) {
-                runCatching { db.partyStatement(targetParty.id) }.getOrDefault(emptyList())
-            }
             item {
+                val statementEntries = remember(targetParty.id, refreshKey) {
+                    runCatching { db.partyStatement(targetParty.id) }.getOrDefault(emptyList())
+                }
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = SurfacePure,
