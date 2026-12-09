@@ -34,6 +34,12 @@ object BackupRestore {
                 else -> Unit
             }
         }
+        context.getSharedPreferences("baqalati_store_branding", Context.MODE_PRIVATE).all.forEach { (key, value) ->
+            when (value) {
+                is String, is Boolean, is Int, is Long, is Float -> settings.put("store_branding:$key", value)
+                else -> Unit
+            }
+        }
         database.writableDatabase.rawQuery("PRAGMA wal_checkpoint(FULL)", null).use { }
         database.close()
         File(liveDb.absolutePath + "-wal").delete()
@@ -53,6 +59,12 @@ object BackupRestore {
                         FileInputStream(logo).use { it.copyTo(zip) }
                         zip.closeEntry()
                     }
+                    val background = File(context.filesDir, "custom_store_background.png")
+                    if (background.exists() && background.length() > 0) {
+                        zip.putNextEntry(ZipEntry("custom_store_background.png"))
+                        FileInputStream(background).use { it.copyTo(zip) }
+                        zip.closeEntry()
+                    }
                 }
             }
         } finally { database.writableDatabase }
@@ -62,9 +74,11 @@ object BackupRestore {
         val tempDb = File(context.cacheDir, "baqalati-restore.db")
         val tempSettings = File(context.cacheDir, "baqalati-restore-settings.json")
         val tempLogo = File(context.cacheDir, "baqalati-restore-logo.png")
+        val tempBackground = File(context.cacheDir, "baqalati-restore-background.jpg")
         tempDb.delete()
         tempSettings.delete()
         tempLogo.delete()
+        tempBackground.delete()
 
         context.contentResolver.openInputStream(uri)?.use { input ->
             ZipInputStream(input).use { zip ->
@@ -74,6 +88,7 @@ object BackupRestore {
                         "baqalati.db" -> FileOutputStream(tempDb).use { zip.copyTo(it) }
                         "settings.json" -> FileOutputStream(tempSettings).use { zip.copyTo(it) }
                         "custom_store_logo.png" -> FileOutputStream(tempLogo).use { zip.copyTo(it) }
+                        "custom_store_background.png" -> FileOutputStream(tempBackground).use { zip.copyTo(it) }
                     }
                     zip.closeEntry()
                 }
@@ -88,7 +103,7 @@ object BackupRestore {
             }
             check(integrity == "ok") { "النسخة الاحتياطية تالفة: $integrity" }
             val version = checkDb.version
-            check(version in 1..8) { "إصدار قاعدة البيانات غير متوافق: $version" }
+            check(version in 1..9) { "إصدار قاعدة البيانات غير متوافق: $version" }
             val requiredTables = listOf("products", "parties", "invoices", "invoice_items", "cash_entries")
             val tableCount = checkDb.rawQuery(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN (${requiredTables.joinToString(",") { "'${it}'" }})", null
@@ -100,24 +115,33 @@ object BackupRestore {
 
         val restoredSettings = if (tempSettings.exists()) JSONObject(tempSettings.readText(Charsets.UTF_8)) else JSONObject()
         val prefs = context.getSharedPreferences("baqalati_settings", Context.MODE_PRIVATE)
+        val storePrefs = context.getSharedPreferences("baqalati_store_branding", Context.MODE_PRIVATE)
         val previousSettings = JSONObject()
-        prefs.all.forEach { (key, value) ->
-            when (value) {
-                is Set<*> -> previousSettings.put(key, JSONArray(value.toList()))
-                is String, is Boolean, is Int, is Long, is Float -> previousSettings.put(key, value)
+        fun savePrefsSnapshot(source: android.content.SharedPreferences, prefix: String = "") {
+            source.all.forEach { (key, value) ->
+                when (value) {
+                    is Set<*> -> previousSettings.put(prefix + key, JSONArray(value.toList()))
+                    is String, is Boolean, is Int, is Long, is Float -> previousSettings.put(prefix + key, value)
+                }
             }
         }
+        savePrefsSnapshot(prefs)
+        savePrefsSnapshot(storePrefs, "store_branding:")
         val logoFile = File(context.filesDir, "custom_store_logo.png")
         val previousLogo = File(context.cacheDir, "baqalati-previous-logo.png")
+        val backgroundFile = File(context.filesDir, "custom_store_background.png")
+        val previousBackground = File(context.cacheDir, "baqalati-previous-background.png")
         val liveDb = context.getDatabasePath("baqalati.db")
         liveDb.parentFile?.mkdirs()
         val stagedDb = File(liveDb.parentFile, "baqalati.db.restore")
         val previousDb = File(liveDb.parentFile, "baqalati.db.previous")
         check(!previousDb.exists()) { "يوجد ملف استعادة سابق محفوظ؛ لن أحذفه حتى لا أفقد بياناتك" }
         check(!previousLogo.exists()) { "يوجد ملف شعار احتياطي سابق؛ لن أستبدله تلقائياً" }
+        check(!previousBackground.exists()) { "يوجد ملف خلفية احتياطي سابق؛ لن أستبدله تلقائياً" }
         stagedDb.delete()
         tempDb.copyTo(stagedDb, overwrite = true)
         if (logoFile.exists()) logoFile.copyTo(previousLogo, overwrite = true)
+        if (backgroundFile.exists()) backgroundFile.copyTo(previousBackground, overwrite = true)
 
         database.close()
         File(liveDb.absolutePath + "-wal").delete()
@@ -136,31 +160,37 @@ object BackupRestore {
             database.writableDatabase
 
             val editor = prefs.edit().clear()
+            val storeEditor = storePrefs.edit().clear()
             val keys = restoredSettings.keys()
             while (keys.hasNext()) {
                 val key = keys.next()
+                val isStoreKey = key.startsWith("store_branding:")
+                val targetKey = if (isStoreKey) key.removePrefix("store_branding:") else key
+                val target = if (isStoreKey) storeEditor else editor
                 when (val value = restoredSettings.get(key)) {
-                    is Boolean -> editor.putBoolean(key, value)
-                    is Int -> editor.putInt(key, value)
-                    is Long -> editor.putLong(key, value)
-                    is Double -> editor.putFloat(key, value.toFloat())
-                    is String -> editor.putString(key, value)
+                    is Boolean -> target.putBoolean(targetKey, value)
+                    is Int -> target.putInt(targetKey, value)
+                    is Long -> target.putLong(targetKey, value)
+                    is Double -> target.putFloat(targetKey, value.toFloat())
+                    is String -> target.putString(targetKey, value)
                     is JSONArray -> {
                         val restoredSet = mutableSetOf<String>()
                         for (i in 0 until value.length()) restoredSet.add(value.getString(i))
-                        editor.putStringSet(key, restoredSet)
+                        target.putStringSet(targetKey, restoredSet)
                     }
                 }
             }
-            check(editor.commit()) { "تعذر استبدال إعدادات التطبيق" }
+            check(editor.commit() && storeEditor.commit()) { "تعذر استبدال إعدادات التطبيق" }
 
             if (tempLogo.exists()) {
                 tempLogo.copyTo(logoFile, overwrite = true)
             } else {
                 logoFile.delete()
             }
+            if (tempBackground.exists()) tempBackground.copyTo(backgroundFile, overwrite = true) else backgroundFile.delete()
             previousDb.delete()
             previousLogo.delete()
+            previousBackground.delete()
         } catch (failure: Throwable) {
             runCatching { database.close() }
             if (installedNewDb) liveDb.delete()
@@ -169,31 +199,40 @@ object BackupRestore {
             File(liveDb.absolutePath + "-shm").delete()
             runCatching { database.writableDatabase }
             val restoreEditor = prefs.edit().clear()
+            val restoreStoreEditor = storePrefs.edit().clear()
             val oldKeys = previousSettings.keys()
             while (oldKeys.hasNext()) {
                 val key = oldKeys.next()
+                val isStoreKey = key.startsWith("store_branding:")
+                val targetKey = if (isStoreKey) key.removePrefix("store_branding:") else key
+                val target = if (isStoreKey) restoreStoreEditor else restoreEditor
                 when (val value = previousSettings.get(key)) {
-                    is Boolean -> restoreEditor.putBoolean(key, value)
-                    is Int -> restoreEditor.putInt(key, value)
-                    is Long -> restoreEditor.putLong(key, value)
-                    is Double -> restoreEditor.putFloat(key, value.toFloat())
-                    is String -> restoreEditor.putString(key, value)
+                    is Boolean -> target.putBoolean(targetKey, value)
+                    is Int -> target.putInt(targetKey, value)
+                    is Long -> target.putLong(targetKey, value)
+                    is Double -> target.putFloat(targetKey, value.toFloat())
+                    is String -> target.putString(targetKey, value)
                     is JSONArray -> {
                         val restoredSet = mutableSetOf<String>()
                         for (i in 0 until value.length()) restoredSet.add(value.getString(i))
-                        restoreEditor.putStringSet(key, restoredSet)
+                        target.putStringSet(targetKey, restoredSet)
                     }
                 }
             }
             restoreEditor.commit()
+            restoreStoreEditor.commit()
             if (previousLogo.exists()) previousLogo.copyTo(logoFile, overwrite = true) else logoFile.delete()
+            if (previousBackground.exists()) previousBackground.copyTo(backgroundFile, overwrite = true) else backgroundFile.delete()
             previousLogo.delete()
+            previousBackground.delete()
             throw failure
         } finally {
             stagedDb.delete()
             tempDb.delete()
             tempSettings.delete()
             tempLogo.delete()
+            tempBackground.delete()
+            previousBackground.delete()
         }
     }
 }

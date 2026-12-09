@@ -26,6 +26,7 @@ import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -54,6 +55,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -67,6 +69,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import com.baqalati.accounting.license.LicenseScreen
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.MultiFormatWriter
@@ -1045,63 +1048,63 @@ private fun StoreBrandingDialog(
 ) {
     val context = LocalContext.current
     val current = remember { loadStoreBranding(context) }
+    val prefs = remember { context.getSharedPreferences("baqalati_settings", Context.MODE_PRIVATE) }
     var storeName by remember { mutableStateOf(current.storeName) }
     var phone by remember { mutableStateOf(current.phone) }
     var address by remember { mutableStateOf(current.address) }
     var notes by remember { mutableStateOf(current.notes) }
+    var imageRevision by remember { mutableIntStateOf(0) }
+    var imageError by remember { mutableStateOf("") }
+    val logoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            if (StoreBranding.saveCustomLogoFromUri(context, prefs, uri)) {
+                imageRevision++
+                imageError = "تم حفظ شعار البقالة"
+            } else imageError = "تعذر قراءة الصورة المختارة"
+        }
+    }
+    val backgroundPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            if (StoreBranding.saveCustomBackgroundFromUri(context, prefs, uri)) {
+                imageRevision++
+                imageError = "تم حفظ خلفية البقالة"
+            } else imageError = "تعذر قراءة صورة الخلفية"
+        }
+    }
+    val logo = remember(imageRevision) { StoreBranding.loadCustomLogoBitmap(context, prefs) }
+    val background = remember(imageRevision) { StoreBranding.loadCustomBackgroundBitmap(context, prefs) }
 
     Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = SurfacePure,
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        Surface(shape = RoundedCornerShape(20.dp), color = SurfacePure, modifier = Modifier.fillMaxWidth()) {
             Column(
-                modifier = Modifier.padding(18.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(max = 680.dp).verticalScroll(rememberScrollState()).padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("بيانات المتجر والفواتير", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = EmeraldPrimary)
-                OutlinedTextField(
-                    value = storeName,
-                    onValueChange = { storeName = it },
-                    label = { Text("اسم البقالة / المتجر") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = phone,
-                    onValueChange = { phone = it },
-                    label = { Text("رقم الهاتف") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = address,
-                    onValueChange = { address = it },
-                    label = { Text("العنوان") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = notes,
-                    onValueChange = { notes = it },
-                    label = { Text("تذييل الفاتورة / رسالة الشكر") },
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Text("هوية البقالة وبيانات الفواتير", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = EmeraldPrimary)
+                OutlinedTextField(value = storeName, onValueChange = { storeName = it }, label = { Text("اسم البقالة / المتجر") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("رقم الهاتف") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text("العنوان") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("تذييل الفاتورة / رسالة الشكر") }, modifier = Modifier.fillMaxWidth())
+                HorizontalDivider()
+                Text("شعار البقالة", fontWeight = FontWeight.Bold)
+                if (logo != null) Image(bitmap = logo.asImageBitmap(), contentDescription = "معاينة الشعار", modifier = Modifier.size(92.dp).align(Alignment.CenterHorizontally))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
-                        Text("إلغاء")
-                    }
-                    Button(
-                        onClick = {
-                            saveStoreBranding(context, StoreBrandingData(storeName, phone, address, notes))
-                            onSaved()
-                            onDismiss()
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("حفظ البيانات")
-                    }
+                    OutlinedButton(onClick = { logoPicker.launch("image/*") }, modifier = Modifier.weight(1f)) { Text("اختيار الشعار") }
+                    OutlinedButton(onClick = { StoreBranding.clearCustomLogo(context, prefs); imageRevision++ }, modifier = Modifier.weight(1f)) { Text("إزالة الشعار") }
+                }
+                Text("خلفية البقالة", fontWeight = FontWeight.Bold)
+                if (background != null) Image(bitmap = background.asImageBitmap(), contentDescription = "معاينة الخلفية", modifier = Modifier.fillMaxWidth().height(110.dp).clip(RoundedCornerShape(12.dp)))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = { backgroundPicker.launch("image/*") }, modifier = Modifier.weight(1f)) { Text("اختيار الخلفية") }
+                    OutlinedButton(onClick = { StoreBranding.clearCustomBackground(context, prefs); imageRevision++ }, modifier = Modifier.weight(1f)) { Text("إزالة الخلفية") }
+                }
+                if (imageError.isNotBlank()) Text(imageError, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text("إغلاق") }
+                    Button(onClick = {
+                        saveStoreBranding(context, StoreBrandingData(storeName, phone, address, notes))
+                        onSaved(); onDismiss()
+                    }, modifier = Modifier.weight(1f)) { Text("حفظ البيانات") }
                 }
             }
         }
@@ -1156,6 +1159,32 @@ private fun importDatabaseFromUri(context: Context, db: BaqalatiDatabase, source
     db.writableDatabase
 }
 
+@Composable
+private fun SettingActionCard(title: String, description: String, icon: ImageVector, action: () -> Unit) {
+    Card(onClick = action, modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = SurfacePure)) {
+        Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, contentDescription = null, tint = EmeraldPrimary, modifier = Modifier.size(30.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, fontWeight = FontWeight.Bold)
+                Text(description, style = MaterialTheme.typography.bodySmall, color = InkMuted)
+            }
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, tint = InkMuted)
+        }
+    }
+}
+
+@Composable
+private fun SettingsHubScreen(onStore: () -> Unit, onBackup: () -> Unit, onLicense: () -> Unit, onAnnual: () -> Unit) {
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("مركز إعدادات التطبيق", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text("إدارة هوية المتجر والنسخ الاحتياطي والترخيص والإقفال المالي من مكان واحد.", color = InkMuted)
+        SettingActionCard("بيانات المتجر والشعار والخلفية", "تخصيص الاسم والبيانات والصور", Icons.Default.Storefront, onStore)
+        SettingActionCard("النسخ الاحتياطي والاستعادة", "نسخ محلي وخارجي وجدولة يومية", Icons.Default.Backup, onBackup)
+        SettingActionCard("ترخيص التطبيق", "معرّف الجهاز والتحقق من مفتاح RSA", Icons.Default.VerifiedUser, onLicense)
+        SettingActionCard("الإقفال السنوي", "مراجعة الأرصدة وحفظ سجل السنة المالية", Icons.Default.EventAvailable, onAnnual)
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BaqalatiApp(
@@ -1184,7 +1213,8 @@ private fun BaqalatiApp(
             NavItem("cash", "الخزينة", Icons.Default.AccountBalanceWallet),
             NavItem("expenses", "المصروفات", Icons.Default.Payments),
             NavItem("ledger", "القيود", Icons.Default.ReceiptLong),
-            NavItem("reports", "التقارير", Icons.Default.TrendingUp)
+            NavItem("reports", "التقارير", Icons.Default.TrendingUp),
+            NavItem("settings", "الضبط", Icons.Default.Settings)
         )
     }
 
@@ -1203,6 +1233,10 @@ private fun BaqalatiApp(
         "expenses" -> "المصروفات التشغيلية"
         "ledger" -> "القيود المحاسبية وحركة المخزون"
         "reports" -> "التقارير والختام السنوي"
+        "settings" -> "إعدادات بقالتي"
+        "backup" -> "النسخ الاحتياطي والاستعادة"
+        "license" -> "ترخيص التطبيق"
+        "annual" -> "الإقفال السنوي"
         else -> "بقالة الجنوبي"
     }
 
@@ -1341,6 +1375,16 @@ private fun BaqalatiApp(
                             if (msg.isNotBlank()) globalBannerMessage = msg
                         }
                     )
+
+                    "settings" -> SettingsHubScreen(
+                        onStore = { showBrandingDialog = true },
+                        onBackup = { screen = "backup" },
+                        onLicense = { screen = "license" },
+                        onAnnual = { screen = "annual" }
+                    )
+                    "backup" -> BackupScreen(db = db, onSaved = { msg -> refresh++; globalBannerMessage = msg })
+                    "license" -> LicenseScreen(onLicenseActivated = { globalBannerMessage = "تم تحديث حالة الترخيص"; refresh++ })
+                    "annual" -> AnnualClosingScreen(db = db, onSaved = { msg -> refresh++; globalBannerMessage = msg })
                 }
             }
         }
@@ -1349,7 +1393,7 @@ private fun BaqalatiApp(
     if (showBrandingDialog) {
         StoreBrandingDialog(
             onDismiss = { showBrandingDialog = false },
-            onSaved = { globalBannerMessage = "تم حفظ بيانات المتجر والفواتير" }
+            onSaved = { refresh++; globalBannerMessage = "تم حفظ بيانات المتجر والفواتير والهوية البصرية" }
         )
     }
 
@@ -1358,14 +1402,22 @@ private fun BaqalatiApp(
         onDismiss = { globalDialogError = "" }
     )
 
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    LaunchedEffect(drawerOpen) {
+        if (drawerOpen) drawerState.open() else drawerState.close()
+    }
+    LaunchedEffect(drawerState.currentValue) {
+        drawerOpen = drawerState.currentValue == DrawerValue.Open
+    }
+
     ModalNavigationDrawer(
-        drawerState = rememberDrawerState(initialValue = if (drawerOpen) DrawerValue.Open else DrawerValue.Closed),
-        gesturesEnabled = drawerOpen,
+        drawerState = drawerState,
+        gesturesEnabled = true,
         drawerContent = {
             ModalDrawerSheet(drawerContainerColor = SurfacePure) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "بقالة الجنوبي",
+                        text = loadStoreBranding(context).storeName,
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = EmeraldPrimary
@@ -1467,6 +1519,9 @@ private fun BaqalatiApp(
                         IconButton(onClick = { showBrandingDialog = true }) {
                             Icon(Icons.Default.Storefront, contentDescription = "بيانات المتجر")
                         }
+                        IconButton(onClick = { screen = "settings"; editingInvoiceId = null }) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "الضبط والإعدادات")
+                        }
                         IconButton(onClick = { refresh++ }) {
                             Icon(Icons.Default.Refresh, contentDescription = "تحديث")
                         }
@@ -1543,6 +1598,10 @@ private fun DashboardScreen(
     onEditInvoice: (Invoice) -> Unit
 ) {
     val context = LocalContext.current
+    val brandPrefs = remember { context.getSharedPreferences("baqalati_settings", Context.MODE_PRIVATE) }
+    val customDashboardBackground = remember(refreshKey) { StoreBranding.loadCustomBackgroundBitmap(context, brandPrefs) }
+    val customDashboardLogo = remember(refreshKey) { StoreBranding.loadCustomLogoBitmap(context, brandPrefs) }
+    val dashboardStoreName = remember(refreshKey) { loadStoreBranding(context).storeName }
     val recentInvoices = remember(refreshKey) { db.invoices().take(8) }
     var printableInvoice by remember { mutableStateOf<Invoice?>(null) }
 
@@ -1614,9 +1673,21 @@ private fun DashboardScreen(
                         )
                         .padding(18.dp)
                 ) {
+                    if (customDashboardBackground != null) {
+                        Image(
+                            bitmap = customDashboardBackground.asImageBitmap(),
+                            contentDescription = "خلفية البقالة",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.matchParentSize().clip(RoundedCornerShape(22.dp)),
+                            alpha = 0.22f
+                        )
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (customDashboardLogo != null) {
+                            Image(bitmap = customDashboardLogo.asImageBitmap(), contentDescription = "شعار البقالة", modifier = Modifier.size(58.dp).clip(RoundedCornerShape(12.dp)))
+                        }
                         Text(
-                            text = "مرحباً بك في بقالة الجنوبي",
+                            text = "مرحباً بك في $dashboardStoreName",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             color = Color.White

@@ -12,6 +12,7 @@ import java.io.FileOutputStream
 
 object StoreBranding {
     private const val LOGO_FILE_NAME = "custom_store_logo.png"
+    private const val BACKGROUND_FILE_NAME = "custom_store_background.png"
 
     fun getStoreName(prefs: SharedPreferences): String {
         return prefs.getString("store_name", "").orEmpty().trim().ifBlank { "بقالتي" }
@@ -58,6 +59,33 @@ object StoreBranding {
             if (file.exists()) file.delete()
         }
         prefs.edit().putBoolean("use_custom_logo", false).apply()
+    }
+
+    fun loadCustomBackgroundBitmap(context: Context, prefs: SharedPreferences): Bitmap? {
+        if (!prefs.getBoolean("use_custom_background", false)) return null
+        val file = File(context.filesDir, BACKGROUND_FILE_NAME)
+        return if (file.exists() && file.length() > 0) runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull() else null
+    }
+
+    fun saveCustomBackgroundFromUri(context: Context, prefs: SharedPreferences, uri: Uri): Boolean {
+        return runCatching {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                val original = BitmapFactory.decodeStream(input) ?: return false
+                val maxDim = 1600
+                val scale = minOf(1f, maxDim.toFloat() / maxOf(original.width, original.height).toFloat())
+                val width = (original.width * scale).toInt().coerceAtLeast(1)
+                val height = (original.height * scale).toInt().coerceAtLeast(1)
+                val scaled = if (scale < 1f) Bitmap.createScaledBitmap(original, width, height, true) else original
+                FileOutputStream(File(context.filesDir, BACKGROUND_FILE_NAME)).use { out -> scaled.compress(Bitmap.CompressFormat.JPEG, 86, out) }
+                prefs.edit().putBoolean("use_custom_background", true).apply()
+                true
+            } ?: false
+        }.getOrDefault(false)
+    }
+
+    fun clearCustomBackground(context: Context, prefs: SharedPreferences) {
+        runCatching { File(context.filesDir, BACKGROUND_FILE_NAME).delete() }
+        prefs.edit().putBoolean("use_custom_background", false).apply()
     }
 
     fun buildHtmlLogoHeader(context: Context, prefs: SharedPreferences): String {
