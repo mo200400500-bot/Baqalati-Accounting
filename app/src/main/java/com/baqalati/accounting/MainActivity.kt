@@ -21,19 +21,30 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -42,33 +53,91 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-
-
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.EventAvailable
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.PointOfSale
+import androidx.compose.material.icons.filled.Print
+import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.ShoppingCart
+import androidx.compose.material.icons.filled.Storefront
+import androidx.compose.material.icons.filled.TrendingUp
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.*
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.FileProvider
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
 import com.baqalati.accounting.license.LicenseScreen
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
@@ -277,6 +346,7 @@ private fun forceVisibleRecursive(group: ViewGroup) {
 }
 
 class MainActivity : ComponentActivity() {
+    private lateinit var database: BaqalatiDatabase
     private var activeBarcodeCallback: ((String) -> Unit)? = null
     private var activeErrorCallback: ((String) -> Unit)? = null
 
@@ -347,19 +417,22 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        NotificationsHelper.ensureChannel(this)
         ensureAppVisible(this)
-        val db = BaqalatiDatabase(this)
+        database = BaqalatiDatabase(this)
         setContent {
             val windowSizeClass = calculateWindowSizeClass(this)
             val isWideScreen = windowSizeClass.widthSizeClass >= WindowWidthSizeClass.Medium
-            BaqalatiTheme {
-                BaqalatiApp(
-                    db = db,
-                    isWideScreen = isWideScreen,
-                    onScanBarcode = { onScanned, onErr -> launchBarcodeScanner(onScanned, onErr) },
-                    onExportBackup = { fileName, onDone -> requestBackupExport(fileName, onDone) },
-                    onImportBackup = { onDone -> requestBackupImport(onDone) }
-                )
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                BaqalatiTheme {
+                    BaqalatiApp(
+                        db = database,
+                        isWideScreen = isWideScreen,
+                        onScanBarcode = { onScanned, onErr -> launchBarcodeScanner(onScanned, onErr) },
+                        onExportBackup = { fileName, onDone -> requestBackupExport(fileName, onDone) },
+                        onImportBackup = { onDone -> requestBackupImport(onDone) }
+                    )
+                }
             }
         }
         ensureAppVisible(this)
@@ -368,6 +441,13 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         ensureAppVisible(this)
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (::database.isInitialized) {
+            runCatching { database.close() }
+        }
     }
 }
 
@@ -577,15 +657,6 @@ private fun currencyShortLabel(code: String): String = when (code) {
     else -> "ر.ي"
 }
 
-private fun isValidInvoiceDate(dateStr: String): Boolean {
-    val trimmed = dateStr.trim()
-    if (!trimmed.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) return false
-    return runCatching {
-        val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }
-        sdf.parse(trimmed) != null
-    }.getOrDefault(false)
-}
-
 private data class StoreBrandingData(
     val storeName: String = "بقالة الجنوبي التجارية",
     val phone: String = "",
@@ -595,21 +666,34 @@ private data class StoreBrandingData(
 
 private fun loadStoreBranding(context: Context): StoreBrandingData {
     val prefs = context.getSharedPreferences("baqalati_store_branding", Context.MODE_PRIVATE)
+    val settingsPrefs = context.getSharedPreferences("baqalati_settings", Context.MODE_PRIVATE)
+    val fallbackName = settingsPrefs.getString("store_name", "بقالة الجنوبي التجارية").orEmpty()
     return StoreBrandingData(
-        storeName = prefs.getString("store_name", "بقالة الجنوبي التجارية").orEmpty().ifBlank { "بقالة الجنوبي التجارية" },
-        phone = prefs.getString("store_phone", "").orEmpty(),
-        address = prefs.getString("store_address", "").orEmpty(),
-        notes = prefs.getString("store_notes", "شكراً لتعاملكم معنا").orEmpty()
+        storeName = prefs.getString("store_name", fallbackName).orEmpty().ifBlank { "بقالة الجنوبي التجارية" },
+        phone = prefs.getString("store_phone", settingsPrefs.getString("store_phone", "")).orEmpty(),
+        address = prefs.getString("store_address", settingsPrefs.getString("store_address", "")).orEmpty(),
+        notes = prefs.getString("store_notes", settingsPrefs.getString("receipt_footer", "شكراً لتعاملكم معنا")).orEmpty()
     )
 }
 
 private fun saveStoreBranding(context: Context, branding: StoreBrandingData) {
+    val cleanName = branding.storeName.trim().ifBlank { "بقالة الجنوبي التجارية" }
+    val cleanPhone = branding.phone.trim()
+    val cleanAddress = branding.address.trim()
+    val cleanNotes = branding.notes.trim()
     context.getSharedPreferences("baqalati_store_branding", Context.MODE_PRIVATE)
         .edit()
-        .putString("store_name", branding.storeName.trim().ifBlank { "بقالة الجنوبي التجارية" })
-        .putString("store_phone", branding.phone.trim())
-        .putString("store_address", branding.address.trim())
-        .putString("store_notes", branding.notes.trim())
+        .putString("store_name", cleanName)
+        .putString("store_phone", cleanPhone)
+        .putString("store_address", cleanAddress)
+        .putString("store_notes", cleanNotes)
+        .apply()
+    context.getSharedPreferences("baqalati_settings", Context.MODE_PRIVATE)
+        .edit()
+        .putString("store_name", cleanName)
+        .putString("store_phone", cleanPhone)
+        .putString("store_address", cleanAddress)
+        .putString("receipt_footer", cleanNotes)
         .apply()
 }
 
@@ -892,7 +976,7 @@ private fun PrintableDocumentDialog(
 ) {
     val context = LocalContext.current
     val branding = remember { loadStoreBranding(context) }
-    var paperWidthMm by remember { mutableStateOf(80) }
+    var paperWidthMm by remember { mutableIntStateOf(80) }
     var statusMessage by remember { mutableStateOf("") }
 
     Dialog(onDismissRequest = onDismiss) {
@@ -953,7 +1037,7 @@ private fun PrintableDocumentDialog(
                             val paperView = paperViewFactory(context, branding)
                             renderViewToBitmap(paperView, previewWidthPx)
                         }
-                        androidx.compose.foundation.Image(
+                        Image(
                             bitmap = previewBitmap.asImageBitmap(),
                             contentDescription = "معاينة الإيصال",
                             modifier = Modifier
@@ -1103,7 +1187,8 @@ private fun StoreBrandingDialog(
                     OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text("إغلاق") }
                     Button(onClick = {
                         saveStoreBranding(context, StoreBrandingData(storeName, phone, address, notes))
-                        onSaved(); onDismiss()
+                        onSaved()
+                        onDismiss()
                     }, modifier = Modifier.weight(1f)) { Text("حفظ البيانات") }
                 }
             }
@@ -1122,6 +1207,7 @@ private fun exportDatabaseToUri(context: Context, db: BaqalatiDatabase, targetUr
             input.copyTo(out)
         }
     }
+    db.writableDatabase
 }
 
 private fun importDatabaseFromUri(context: Context, db: BaqalatiDatabase, sourceUri: Uri) {
@@ -1199,6 +1285,7 @@ private fun BaqalatiApp(
     var refresh by remember { mutableIntStateOf(0) }
     var drawerOpen by remember { mutableStateOf(false) }
     var editingInvoiceId by remember { mutableStateOf<Long?>(null) }
+    var statementParty by remember { mutableStateOf<Party?>(null) }
     var showBrandingDialog by remember { mutableStateOf(false) }
     var globalDialogError by remember { mutableStateOf("") }
     var globalBannerMessage by remember { mutableStateOf("") }
@@ -1227,6 +1314,7 @@ private fun BaqalatiApp(
         "home" -> "بقالة الجنوبي — المحاسبة ونقاط البيع"
         "products" -> "إدارة الأصناف والمخزون"
         "parties" -> "حسابات العملاء والموردين"
+        "statement" -> statementParty?.let { "كشف حساب: ${it.name}" } ?: "كشف الحساب"
         "sale" -> if (editingInvoiceId != null) "تعديل فاتورة مبيعات" else "فاتورة بيع جديدة"
         "purchase" -> if (editingInvoiceId != null) "تعديل فاتورة مشتريات" else "فاتورة شراء جديدة"
         "cash" -> "الخزينة وسندات القبض والصرف"
@@ -1285,6 +1373,7 @@ private fun BaqalatiApp(
                         isWideScreen = isWideScreen,
                         onNavigate = { target ->
                             if (target != "sale" && target != "purchase") editingInvoiceId = null
+                            if (target != "statement") statementParty = null
                             screen = target
                         },
                         onEditInvoice = { invoice ->
@@ -1309,11 +1398,31 @@ private fun BaqalatiApp(
                         customers = customers,
                         suppliers = suppliers,
                         refreshKey = refresh,
+                        onOpenFullStatement = { party ->
+                            statementParty = party
+                            screen = "statement"
+                        },
                         onChanged = { msg ->
                             refresh++
                             if (msg.isNotBlank()) globalBannerMessage = msg
                         }
                     )
+
+                    "statement" -> {
+                        val target = statementParty
+                        if (target != null) {
+                            PartyStatementScreen(
+                                db = db,
+                                party = target,
+                                onBack = {
+                                    statementParty = null
+                                    screen = "parties"
+                                }
+                            )
+                        } else {
+                            screen = "parties"
+                        }
+                    }
 
                     "sale", "purchase" -> {
                         LaunchedEffect(editingInvoiceId, screen) {
@@ -1340,7 +1449,10 @@ private fun BaqalatiApp(
                             onDone = { msg ->
                                 editingInvoiceId = null
                                 refresh++
-                                if (msg.isNotBlank()) globalBannerMessage = msg
+                                if (msg.isNotBlank()) {
+                                    globalBannerMessage = msg
+                                    NotificationsHelper.notifyOperation(context, "تمت العملية", msg)
+                                }
                             }
                         )
                     }
@@ -1352,7 +1464,10 @@ private fun BaqalatiApp(
                         refreshKey = refresh,
                         onChanged = { msg ->
                             refresh++
-                            if (msg.isNotBlank()) globalBannerMessage = msg
+                            if (msg.isNotBlank()) {
+                                globalBannerMessage = msg
+                                NotificationsHelper.notifyOperation(context, "حركة خزينة", msg)
+                            }
                         }
                     )
 
@@ -1361,7 +1476,10 @@ private fun BaqalatiApp(
                         refreshKey = refresh,
                         onChanged = { msg ->
                             refresh++
-                            if (msg.isNotBlank()) globalBannerMessage = msg
+                            if (msg.isNotBlank()) {
+                                globalBannerMessage = msg
+                                NotificationsHelper.notifyOperation(context, "مصروف تشغيلي", msg)
+                            }
                         }
                     )
 
@@ -1382,9 +1500,26 @@ private fun BaqalatiApp(
                         onLicense = { screen = "license" },
                         onAnnual = { screen = "annual" }
                     )
-                    "backup" -> BackupScreen(db = db, onSaved = { msg -> refresh++; globalBannerMessage = msg })
-                    "license" -> LicenseScreen(onLicenseActivated = { globalBannerMessage = "تم تحديث حالة الترخيص"; refresh++ })
-                    "annual" -> AnnualClosingScreen(db = db, onSaved = { msg -> refresh++; globalBannerMessage = msg })
+                    "backup" -> BackupScreen(
+                        db = db,
+                        onSaved = { msg ->
+                            refresh++
+                            globalBannerMessage = msg
+                        }
+                    )
+                    "license" -> LicenseScreen(
+                        onLicenseActivated = {
+                            globalBannerMessage = "تم تحديث حالة الترخيص"
+                            refresh++
+                        }
+                    )
+                    "annual" -> AnnualClosingScreen(
+                        db = db,
+                        onSaved = { msg ->
+                            refresh++
+                            globalBannerMessage = msg
+                        }
+                    )
                 }
             }
         }
@@ -1393,7 +1528,10 @@ private fun BaqalatiApp(
     if (showBrandingDialog) {
         StoreBrandingDialog(
             onDismiss = { showBrandingDialog = false },
-            onSaved = { refresh++; globalBannerMessage = "تم حفظ بيانات المتجر والفواتير والهوية البصرية" }
+            onSaved = {
+                refresh++
+                globalBannerMessage = "تم حفظ بيانات المتجر والفواتير والهوية البصرية"
+            }
         )
     }
 
@@ -1435,6 +1573,7 @@ private fun BaqalatiApp(
                             selected = screen == item.route,
                             onClick = {
                                 if (item.route != "sale" && item.route != "purchase") editingInvoiceId = null
+                                if (item.route != "statement") statementParty = null
                                 screen = item.route
                                 drawerOpen = false
                             }
@@ -1505,6 +1644,7 @@ private fun BaqalatiApp(
                         if (screen != "home") {
                             IconButton(onClick = {
                                 editingInvoiceId = null
+                                statementParty = null
                                 screen = "home"
                             }) {
                                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع للرئيسية")
@@ -1519,7 +1659,11 @@ private fun BaqalatiApp(
                         IconButton(onClick = { showBrandingDialog = true }) {
                             Icon(Icons.Default.Storefront, contentDescription = "بيانات المتجر")
                         }
-                        IconButton(onClick = { screen = "settings"; editingInvoiceId = null }) {
+                        IconButton(onClick = {
+                            screen = "settings"
+                            editingInvoiceId = null
+                            statementParty = null
+                        }) {
                             Icon(Icons.Default.MoreVert, contentDescription = "الضبط والإعدادات")
                         }
                         IconButton(onClick = { refresh++ }) {
@@ -1549,6 +1693,7 @@ private fun BaqalatiApp(
                                 selected = screen == item.route,
                                 onClick = {
                                     if (item.route != "sale" && item.route != "purchase") editingInvoiceId = null
+                                    if (item.route != "statement") statementParty = null
                                     screen = item.route
                                 },
                                 icon = { Icon(item.icon, contentDescription = item.label) },
@@ -1570,6 +1715,7 @@ private fun BaqalatiApp(
                                 selected = screen == item.route,
                                 onClick = {
                                     if (item.route != "sale" && item.route != "purchase") editingInvoiceId = null
+                                    if (item.route != "statement") statementParty = null
                                     screen = item.route
                                 },
                                 icon = { Icon(item.icon, contentDescription = item.label) },
@@ -2199,7 +2345,7 @@ private fun ProductsScreen(
                                 error = ""
                                 successMessage = if (wasEditing) "تم تعديل الصنف: $sName" else "تم حفظ الصنف: $sName"
                                 editingProduct = null
-                                                                name = ""; sku = ""; cost = "0"; price = "0"
+                                name = ""; sku = ""; cost = "0"; price = "0"
                                 qty = "0"; minQty = "0"; unit = "حبة"; customCategory = ""
                                 draftExtraUnits = emptyList()
                                 onChanged(if (wasEditing) "تم تعديل الصنف: $sName" else "تم إضافة صنف جديد: $sName")
@@ -2378,6 +2524,7 @@ private fun PartiesScreen(
     customers: List<Party>,
     suppliers: List<Party>,
     refreshKey: Int,
+    onOpenFullStatement: (Party) -> Unit,
     onChanged: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -2596,6 +2743,9 @@ private fun PartiesScreen(
                                 modifier = Modifier.weight(1f)
                             )
                             Row {
+                                IconButton(onClick = { onOpenFullStatement(targetParty) }) {
+                                    Icon(Icons.Default.Share, contentDescription = "مشاركة وطباعة الكشف", tint = InfoBlue)
+                                }
                                 IconButton(onClick = { printableStatement = targetParty to statementEntries }) {
                                     Icon(Icons.Default.Print, contentDescription = "طباعة الكشف", tint = EmeraldPrimary)
                                 }
@@ -2669,7 +2819,7 @@ private fun PartiesScreen(
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(
-                            onClick = { selectedPartyForStatement = party },
+                            onClick = { onOpenFullStatement(party) },
                             modifier = Modifier.weight(1f)
                         ) {
                             Text("كشف الحساب")
