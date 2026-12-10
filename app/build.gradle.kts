@@ -22,15 +22,19 @@ android {
         applicationId = "com.baqalati.accounting"
         minSdk = 24
         targetSdk = 35
-        versionCode = 11
-        versionName = "0.8.2-alpha"
+        versionCode = 12
+        versionName = "0.8.3-alpha"
     }
 
     buildTypes {
         release {
-            val hasReleaseStore = file(providers.gradleProperty("RELEASE_STORE_FILE").orElse("../keystore/release.jks").get()).exists()
-            if (hasReleaseStore) {
-                signingConfig = signingConfigs.getByName("release")
+            val releaseFile = file(providers.gradleProperty("RELEASE_STORE_FILE").orElse("../keystore/release.jks").get())
+            val hasReleaseStore = releaseFile.exists() && releaseFile.length() > 0
+            signingConfig = if (hasReleaseStore) {
+                signingConfigs.getByName("release")
+            } else {
+                // توحيد التوقيع مع debug عند غياب release.jks لمنع تعارض تثبيت التحديثات
+                signingConfigs.getByName("debug")
             }
             isMinifyEnabled = false
         }
