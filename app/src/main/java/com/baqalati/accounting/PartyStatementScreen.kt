@@ -70,7 +70,8 @@ fun PartyStatementScreen(
     var fromDate by remember(party.id) { mutableStateOf(defaultPeriod.first) }
     var toDate by remember(party.id) { mutableStateOf(defaultPeriod.second) }
 
-    val storeName = StoreBranding.getStoreName(prefs)
+    val storeProfile = remember(party.id) { StoreBranding.loadStoreProfile(context) }
+    val storeName = storeProfile.storeName.ifBlank { "بقالتي" }
     val customBitmap = remember(party.id) { StoreBranding.loadCustomLogoBitmap(context, prefs) }
     val showFallbackLogo = StoreBranding.useDefaultLogoFallback(prefs)
 
@@ -230,9 +231,43 @@ fun PartyStatementScreen(
             Text("طباعة / حفظ PDF بجدول وشعار البقالة")
         }
 
-        val summaryMsg = "كشف حساب من $storeName\nالاسم: ${party.name}\nإجمالي عليكم: ${statementMoney(totalDebits)}\nإجمالي لكم واصل: ${statementMoney(totalCredits)}\nالرصيد المتبقي: ${statementMoney(closingBalance)}"
+        val summaryMsg = buildString {
+            appendLine("كشف حساب من $storeName")
+            appendLine("الاسم: ${party.name}")
+            if (party.phone.isNotBlank()) appendLine("الهاتف: ${party.phone}")
+            appendLine("الفترة: ${fromDate.ifBlank { "البداية" }} إلى ${toDate.ifBlank { "النهاية" }}")
+            appendLine("الرصيد السابق: ${statementMoney(previousBalance)}")
+            appendLine("إجمالي عليكم: ${statementMoney(totalDebits)}")
+            appendLine("إجمالي لكم واصل: ${statementMoney(totalCredits)}")
+            append("الرصيد المتبقي: ${statementMoney(closingBalance)}")
+        }
+
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             Button(
+                onClick = {
+                    val prefFormat = StoreBranding.getWhatsappSendFormat(context)
+                    if (prefFormat == StoreBranding.WHATSAPP_FORMAT_TEXT) {
+                        sendStatementTextViaWhatsApp(context, party.phone, summaryMsg)
+                    } else {
+                        sendStatementImageViaWhatsApp(
+                            context = context,
+                            prefs = prefs,
+                            storeName = storeName,
+                            party = party,
+                            fromDate = fromDate,
+                            toDate = toDate,
+                            openingBalance = previousBalance,
+                            totalDebits = totalDebits,
+                            totalCredits = totalCredits,
+                            closingBalance = closingBalance,
+                            entries = entries
+                        )
+                    }
+                },
+                modifier = Modifier.weight(1f)
+            ) { Text("إرسال واتساب") }
+
+            OutlinedButton(
                 onClick = {
                     sendStatementImageViaWhatsApp(
                         context = context,
@@ -249,22 +284,22 @@ fun PartyStatementScreen(
                     )
                 },
                 modifier = Modifier.weight(1f)
-            ) { Text("إرسال الكشف واتساب (صورة)") }
+            ) { Text("إرسال صورة") }
+        }
 
-            if (party.phone.isNotBlank()) {
-                OutlinedButton(
-                    onClick = {
-                        val digits = party.phone.filter { it.isDigit() || it == '+' }
-                        runCatching {
-                            val i = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$digits"))
-                            i.putExtra("sms_body", summaryMsg)
-                            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            context.startActivity(i)
-                        }.onFailure { showCenteredError(context, "تعذر فتح الرسائل") }
-                    },
-                    modifier = Modifier.weight(1f)
-                ) { Text("إرسال الكشف SMS") }
-            }
+        if (party.phone.isNotBlank()) {
+            OutlinedButton(
+                onClick = {
+                    val digits = party.phone.filter { it.isDigit() || it == '+' }
+                    runCatching {
+                        val i = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$digits"))
+                        i.putExtra("sms_body", summaryMsg)
+                        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        context.startActivity(i)
+                    }.onFailure { showCenteredError(context, "تعذر فتح الرسائل") }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("إرسال الكشف SMS") }
         }
 
         Text("جدول كشف الحساب التفصيلي", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -293,23 +328,23 @@ fun PartyStatementScreen(
                         .padding(bottom = 4.dp)
                 ) {
                     Column(modifier = Modifier.widthIn(min = 680.dp)) {
-                        // صف العناوين
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .height(IntrinsicSize.Min)
                                 .background(MaterialTheme.colorScheme.primary)
-                                .padding(vertical = 10.dp, horizontal = 6.dp),
+                                .padding(horizontal = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            StatementHeaderCell("التاريخ", Modifier.width(135.dp))
-                            StatementVerticalDivider()
-                            StatementHeaderCell("البيان / التفاصيل", Modifier.width(225.dp))
-                            StatementVerticalDivider()
-                            StatementHeaderCell("عليكم (مدين)", Modifier.width(100.dp))
-                            StatementVerticalDivider()
-                            StatementHeaderCell("لكم واصل (دائن)", Modifier.width(100.dp))
-                            StatementVerticalDivider()
-                            StatementHeaderCell("الرصيد", Modifier.width(110.dp))
+                            StatementHeaderCell("التاريخ", Modifier.width(135.dp).padding(vertical = 10.dp))
+                            StatementVerticalDivider(MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.35f))
+                            StatementHeaderCell("البيان / التفاصيل", Modifier.width(225.dp).padding(vertical = 10.dp))
+                            StatementVerticalDivider(MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.35f))
+                            StatementHeaderCell("عليكم (مدين)", Modifier.width(100.dp).padding(vertical = 10.dp))
+                            StatementVerticalDivider(MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.35f))
+                            StatementHeaderCell("لكم واصل (دائن)", Modifier.width(100.dp).padding(vertical = 10.dp))
+                            StatementVerticalDivider(MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.35f))
+                            StatementHeaderCell("الرصيد", Modifier.width(110.dp).padding(vertical = 10.dp))
                         }
 
                         var runningBalance = previousBalance
@@ -324,34 +359,35 @@ fun PartyStatementScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .height(IntrinsicSize.Min)
                                     .background(rowBg)
-                                    .padding(vertical = 9.dp, horizontal = 6.dp),
+                                    .padding(horizontal = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 StatementBodyCell(
                                     text = formatStatementRowDate12h(entry.date),
-                                    modifier = Modifier.width(135.dp)
+                                    modifier = Modifier.width(135.dp).padding(vertical = 9.dp)
                                 )
-                                StatementVerticalDivider()
+                                StatementVerticalDivider(MaterialTheme.colorScheme.outlineVariant)
                                 StatementBodyCell(
                                     text = entry.description,
-                                    modifier = Modifier.width(225.dp),
+                                    modifier = Modifier.width(225.dp).padding(vertical = 9.dp),
                                     align = TextAlign.Start
                                 )
-                                StatementVerticalDivider()
+                                StatementVerticalDivider(MaterialTheme.colorScheme.outlineVariant)
                                 StatementBodyCell(
                                     text = if (entry.increase > 0) statementMoney(entry.increase) else "-",
-                                    modifier = Modifier.width(100.dp)
+                                    modifier = Modifier.width(100.dp).padding(vertical = 9.dp)
                                 )
-                                StatementVerticalDivider()
+                                StatementVerticalDivider(MaterialTheme.colorScheme.outlineVariant)
                                 StatementBodyCell(
                                     text = if (entry.decrease > 0) statementMoney(entry.decrease) else "-",
-                                    modifier = Modifier.width(100.dp)
+                                    modifier = Modifier.width(100.dp).padding(vertical = 9.dp)
                                 )
-                                StatementVerticalDivider()
+                                StatementVerticalDivider(MaterialTheme.colorScheme.outlineVariant)
                                 StatementBodyCell(
                                     text = statementMoney(runningBalance),
-                                    modifier = Modifier.width(110.dp),
+                                    modifier = Modifier.width(110.dp).padding(vertical = 9.dp),
                                     bold = true
                                 )
                             }
@@ -396,12 +432,12 @@ private fun StatementBodyCell(
 }
 
 @Composable
-private fun StatementVerticalDivider() {
+private fun StatementVerticalDivider(color: androidx.compose.ui.graphics.Color) {
     Box(
         modifier = Modifier
             .width(1.dp)
-            .height(28.dp)
-            .background(MaterialTheme.colorScheme.outlineVariant)
+            .fillMaxHeight()
+            .background(color)
     )
 }
 
@@ -556,7 +592,7 @@ private fun buildStatementImageBitmap(
         }
     }
 
-    val footer = prefs.getString("receipt_footer", "شكراً لتعاملكم معنا").orEmpty().ifBlank { "شكراً لتعاملكم معنا" }
+    val footer = prefs.getString("receipt_footer", "").orEmpty().ifBlank { "شكراً لتعاملكم معنا" }
     val footerPaint = Paint().apply {
         color = Color.parseColor("#475569")
         textSize = 19f
@@ -566,6 +602,31 @@ private fun buildStatementImageBitmap(
     canvas.drawText(footer, width / 2f, height - 42f, footerPaint)
 
     return bitmap
+}
+
+private fun sendStatementTextViaWhatsApp(context: Context, rawPhone: String, text: String) {
+    runCatching {
+        val normalized = normalizeStatementPhone(rawPhone)
+        val whatsappPackages = listOf("com.whatsapp", "com.whatsapp.w4b")
+        val targetPkg = whatsappPackages.firstOrNull { pkg ->
+            runCatching { context.packageManager.getPackageInfo(pkg, 0) }.isSuccess
+        }
+        val intent = if (normalized.isNotBlank()) {
+            Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$normalized?text=${Uri.encode(text)}"))
+        } else {
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, text)
+            }
+        }
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (targetPkg != null && intent.action == Intent.ACTION_SEND) {
+            intent.`package` = targetPkg
+        }
+        context.startActivity(intent)
+    }.onFailure {
+        showCenteredError(context, "تعذر فتح واتساب لإرسال الكشف: ${it.message}")
+    }
 }
 
 private fun sendStatementImageViaWhatsApp(
@@ -684,7 +745,7 @@ private fun printPartyStatement(
     val totalCredits = entries.sumOf { it.decrease }
     val closingBalance = openingBalance + totalDebits - totalCredits
     val prefs = context.getSharedPreferences("baqalati_settings", Context.MODE_PRIVATE)
-    val storeName = StoreBranding.getStoreName(prefs)
+    val storeName = StoreBranding.getStoreName(prefs).ifBlank { "بقالتي" }
     val logoHeaderHtml = StoreBranding.buildHtmlLogoHeader(context, prefs)
     val printedAt12h = SimpleDateFormat("yyyy-MM-dd hh:mm a", Locale.US).format(Date())
         .replace("AM", "ص").replace("PM", "م")
