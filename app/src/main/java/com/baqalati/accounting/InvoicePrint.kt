@@ -1,15 +1,387 @@
 package com.baqalati.accounting
 
 import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.net.Uri
 import android.print.PrintAttributes
 import android.print.PrintManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.core.content.FileProvider
+import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 object InvoicePrint {
+
+    fun sendInvoiceViaWhatsAppAutoIfEnabled(
+        context: Context,
+        invoiceNumber: String,
+        invoiceTypeLabel: String,
+        partyName: String?,
+        partyPhone: String?,
+        paymentMethodLabel: String,
+        currencyLabel: String,
+        items: List<InvoicePrintItem>,
+        totalAmount: Double,
+        paidAmount: Double,
+        remainingAmount: Double,
+        notes: String? = null,
+        issuedAt: Date = Date(),
+        forceSend: Boolean = false
+    ): Boolean {
+        if (!forceSend && !StoreBranding.isWhatsappAutoSendEnabled(context)) {
+            return false
+        }
+        val format = StoreBranding.getWhatsappSendFormat(context)
+        return if (format == StoreBranding.WHATSAPP_FORMAT_TEXT) {
+            sendInvoiceTextViaWhatsApp(
+                context = context,
+                invoiceNumber = invoiceNumber,
+                invoiceTypeLabel = invoiceTypeLabel,
+                partyName = partyName,
+                partyPhone = partyPhone,
+                paymentMethodLabel = paymentMethodLabel,
+                currencyLabel = currencyLabel,
+                items = items,
+                totalAmount = totalAmount,
+                paidAmount = paidAmount,
+                remainingAmount = remainingAmount,
+                notes = notes,
+                issuedAt = issuedAt
+            )
+        } else {
+            sendInvoiceImageViaWhatsApp(
+                context = context,
+                invoiceNumber = invoiceNumber,
+                invoiceTypeLabel = invoiceTypeLabel,
+                partyName = partyName,
+                partyPhone = partyPhone,
+                paymentMethodLabel = paymentMethodLabel,
+                currencyLabel = currencyLabel,
+                items = items,
+                totalAmount = totalAmount,
+                paidAmount = paidAmount,
+                remainingAmount = remainingAmount,
+                notes = notes,
+                issuedAt = issuedAt
+            )
+        }
+    }
+
+    fun sendInvoiceTextViaWhatsApp(
+        context: Context,
+        invoiceNumber: String,
+        invoiceTypeLabel: String,
+        partyName: String?,
+        partyPhone: String?,
+        paymentMethodLabel: String,
+        currencyLabel: String,
+        items: List<InvoicePrintItem>,
+        totalAmount: Double,
+        paidAmount: Double,
+        remainingAmount: Double,
+        notes: String? = null,
+        issuedAt: Date = Date()
+    ): Boolean {
+        val prefs = context.getSharedPreferences("baqalati_settings", Context.MODE_PRIVATE)
+        val storeName = StoreBranding.getStoreName(prefs).ifBlank { "بقالتي" }
+        val dateStr = SimpleDateFormat("yyyy-MM-dd hh:mm a", Locale.US)
+            .format(issuedAt).replace("AM", "ص").replace("PM", "م")
+
+        val body = buildString {
+            appendLine("*$storeName*")
+            appendLine("$invoiceTypeLabel رقم: *$invoiceNumber*")
+            appendLine("التاريخ: $dateStr")
+            if (!partyName.isNullOrBlank()) appendLine("العميل / الطرف: $partyName")
+            appendLine("الدفع: $paymentMethodLabel • العملة: $currencyLabel")
+            appendLine("------------------------")
+            items.forEachIndexed { idx, item ->
+                val unitPart = if (item.unitName.isNotBlank()) " (${item.unitName})" else ""
+                appendLine("${idx + 1}. ${item.name}$unitPart")
+                appendLine("   ${formatQty(item.quantity)} × ${formatMoney(item.unitPrice)} = *${formatMoney(item.lineTotal)}*")
+            }
+            appendLine("------------------------")
+            appendLine("الإجمالي: *${formatMoney(totalAmount)} $currencyLabel*")
+            appendLine("المدفوع: ${formatMoney(paidAmount)} $currencyLabel")
+            appendLine("المتبقي: *${formatMoney(remainingAmount)} $currencyLabel*")
+            if (!notes.isNullOrBlank()) appendLine("ملاحظات: $notes")
+        }
+
+        return runCatching {
+            val normalizedPhone = normalizePhone(partyPhone.orEmpty())
+            val whatsappPackages = listOf("com.whatsapp", "com.whatsapp.w4b")
+            val targetPkg = whatsappPackages.firstOrNull { pkg ->
+                runCatching { context.packageManager.getPackageInfo(pkg, 0) }.isSuccess
+            }
+            val intent = if (normalizedPhone.isNotBlank()) {
+                Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$normalizedPhone?text=${Uri.encode(body)}"))
+            } else {
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, body)
+                }
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (targetPkg != null && intent.action == Intent.ACTION_SEND) {
+                intent.`package` = targetPkg
+            }
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun sendInvoiceImageViaWhatsApp(
+        context: Context,
+        invoiceNumber: String,
+        invoiceTypeLabel: String,
+        partyName: String?,
+        partyPhone: String?,
+        paymentMethodLabel: String,
+        currencyLabel: String,
+        items: List<InvoicePrintItem>,
+        totalAmount: Double,
+        paidAmount: Double,
+        remainingAmount: Double,
+        notes: String? = null,
+        issuedAt: Date = Date()
+    ): Boolean {
+        return runCatching {
+            val bmp = buildInvoiceImageBitmap(
+                context = context,
+                invoiceNumber = invoiceNumber,
+                invoiceTypeLabel = invoiceTypeLabel,
+                partyName = partyName,
+                partyPhone = partyPhone,
+                paymentMethodLabel = paymentMethodLabel,
+                currencyLabel = currencyLabel,
+                items = items,
+                totalAmount = totalAmount,
+                paidAmount = paidAmount,
+                remainingAmount = remainingAmount,
+                notes = notes,
+                issuedAt = issuedAt
+            )
+            val dir = File(context.cacheDir, "invoices").apply { mkdirs() }
+            val safeNum = invoiceNumber.replace(Regex("[^A-Za-z0-9_\\-]"), "_")
+            val file = File(dir, "invoice_${safeNum}_${System.currentTimeMillis()}.png")
+            FileOutputStream(file).use { out ->
+                bmp.compress(Bitmap.CompressFormat.PNG, 96, out)
+                out.flush()
+            }
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "image/png"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                val normalizedPhone = normalizePhone(partyPhone.orEmpty())
+                if (normalizedPhone.isNotBlank()) {
+                    putExtra("jid", "$normalizedPhone@s.whatsapp.net")
+                }
+            }
+            val whatsappPackages = listOf("com.whatsapp", "com.whatsapp.w4b")
+            val targetPkg = whatsappPackages.firstOrNull { pkg ->
+                runCatching { context.packageManager.getPackageInfo(pkg, 0) }.isSuccess
+            }
+            if (targetPkg != null) {
+                intent.`package` = targetPkg
+                context.startActivity(intent)
+            } else {
+                context.startActivity(Intent.createChooser(intent, "إرسال صورة الفاتورة عبر واتساب").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                })
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun buildInvoiceImageBitmap(
+        context: Context,
+        invoiceNumber: String,
+        invoiceTypeLabel: String,
+        partyName: String?,
+        partyPhone: String?,
+        paymentMethodLabel: String,
+        currencyLabel: String,
+        items: List<InvoicePrintItem>,
+        totalAmount: Double,
+        paidAmount: Double,
+        remainingAmount: Double,
+        notes: String?,
+        issuedAt: Date
+    ): Bitmap {
+        val prefs = context.getSharedPreferences("baqalati_settings", Context.MODE_PRIVATE)
+        val storeName = StoreBranding.getStoreName(prefs).ifBlank { "بقالتي" }
+        val customLogo = StoreBranding.loadCustomLogoBitmap(context, prefs)
+        val footerText = prefs.getString("receipt_footer", "").orEmpty().ifBlank { "شكراً لتعاملكم معنا" }
+        val dateStr = SimpleDateFormat("yyyy-MM-dd hh:mm a", Locale.US)
+            .format(issuedAt).replace("AM", "ص").replace("PM", "م")
+
+        val width = 800
+        val rowHeight = 64
+        val height = (340 + items.size.coerceAtLeast(1) * rowHeight + 210).coerceAtLeast(660)
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.parseColor("#F1F5F9"))
+
+        val cardPaint = Paint().apply { color = Color.WHITE; isAntiAlias = true }
+        val headerPaint = Paint().apply { color = Color.parseColor("#065F46"); isAntiAlias = true }
+        val boxPaint = Paint().apply { color = Color.parseColor("#F8FAFC"); isAntiAlias = true }
+        val borderPaint = Paint().apply {
+            color = Color.parseColor("#CBD5E1")
+            style = Paint.Style.STROKE
+            strokeWidth = 2f
+            isAntiAlias = true
+        }
+        val linePaint = Paint().apply { color = Color.parseColor("#CBD5E1"); strokeWidth = 1.5f; isAntiAlias = true }
+
+        canvas.drawRoundRect(24f, 24f, width - 24f, height - 24f, 24f, 24f, cardPaint)
+        canvas.drawRoundRect(24f, 24f, width - 24f, height - 24f, 24f, 24f, borderPaint)
+        canvas.drawRoundRect(24f, 24f, width - 24f, 180f, 24f, 24f, headerPaint)
+        canvas.drawRect(24f, 140f, width - 24f, 180f, headerPaint)
+
+        val logoSize = 80
+        if (customLogo != null) {
+            val scaled = Bitmap.createScaledBitmap(customLogo, logoSize, logoSize, true)
+            canvas.drawBitmap(scaled, width - 48f - logoSize, 44f, null)
+        }
+
+        val titlePaint = Paint().apply {
+            color = Color.WHITE
+            textSize = 30f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.RIGHT
+            isAntiAlias = true
+        }
+        val subPaint = Paint().apply {
+            color = Color.parseColor("#ECFDF5")
+            textSize = 20f
+            textAlign = Paint.Align.RIGHT
+            isAntiAlias = true
+        }
+        val leftHeaderPaint = Paint().apply {
+            color = Color.WHITE
+            textSize = 18f
+            textAlign = Paint.Align.LEFT
+            isAntiAlias = true
+        }
+
+        val rightX = if (customLogo != null) width - 146f else width - 48f
+        canvas.drawText(storeName, rightX, 74f, titlePaint)
+        canvas.drawText("$invoiceTypeLabel • رقم: $invoiceNumber", rightX, 114f, subPaint)
+        canvas.drawText(partyName?.takeIf { it.isNotBlank() } ?: "عميل نقدي", rightX, 150f, subPaint)
+        canvas.drawText(dateStr, 48f, 150f, leftHeaderPaint)
+
+        canvas.drawRoundRect(44f, 200f, width - 44f, 266f, 14f, 14f, boxPaint)
+        canvas.drawRoundRect(44f, 200f, width - 44f, 266f, 14f, 14f, borderPaint)
+        val metaPaint = Paint().apply {
+            color = Color.parseColor("#334155")
+            textSize = 19f
+            textAlign = Paint.Align.RIGHT
+            isAntiAlias = true
+        }
+        val metaLeftPaint = Paint().apply {
+            color = Color.parseColor("#0F172A")
+            textSize = 19f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.LEFT
+            isAntiAlias = true
+        }
+        canvas.drawText("الدفع: $paymentMethodLabel", width - 64f, 240f, metaPaint)
+        canvas.drawText("العملة: $currencyLabel", 64f, 240f, metaLeftPaint)
+
+        var y = 306f
+        val itemTitlePaint = Paint().apply {
+            color = Color.parseColor("#0F172A")
+            textSize = 20f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.RIGHT
+            isAntiAlias = true
+        }
+        val itemSubPaint = Paint().apply {
+            color = Color.parseColor("#475569")
+            textSize = 18f
+            textAlign = Paint.Align.RIGHT
+            isAntiAlias = true
+        }
+        val itemTotalPaint = Paint().apply {
+            color = Color.parseColor("#065F46")
+            textSize = 20f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.LEFT
+            isAntiAlias = true
+        }
+
+        if (items.isEmpty()) {
+            canvas.drawText("لا توجد أصناف مسجلة في هذه الفاتورة", width - 56f, y, itemTitlePaint)
+            y += rowHeight.toFloat()
+        } else {
+            items.forEach { item ->
+                val uLabel = if (item.unitName.isNotBlank()) " (${item.unitName})" else ""
+                canvas.drawText("${item.name}$uLabel", width - 56f, y, itemTitlePaint)
+                canvas.drawText("${formatQty(item.quantity)} × ${formatMoney(item.unitPrice)}", width - 56f, y + 24f, itemSubPaint)
+                canvas.drawText(formatMoney(item.lineTotal), 56f, y + 10f, itemTotalPaint)
+                y += rowHeight.toFloat()
+                canvas.drawLine(52f, y - 12f, width - 52f, y - 12f, linePaint)
+            }
+        }
+
+        val summaryTop = y + 8f
+        val summaryBottom = summaryTop + 132f
+        canvas.drawRoundRect(44f, summaryTop, width - 44f, summaryBottom, 16f, 16f, boxPaint)
+        canvas.drawRoundRect(44f, summaryTop, width - 44f, summaryBottom, 16f, 16f, borderPaint)
+
+        fun drawSummaryRow(label: String, value: String, rowY: Float, highlight: Boolean = false) {
+            val pRight = Paint().apply {
+                color = if (highlight) Color.parseColor("#065F46") else Color.parseColor("#334155")
+                textSize = if (highlight) 22f else 20f
+                typeface = Typeface.create(Typeface.DEFAULT, if (highlight) Typeface.BOLD else Typeface.NORMAL)
+                textAlign = Paint.Align.RIGHT
+                isAntiAlias = true
+            }
+            val pLeft = Paint().apply {
+                color = if (highlight) Color.parseColor("#065F46") else Color.parseColor("#0F172A")
+                textSize = if (highlight) 23f else 20f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                textAlign = Paint.Align.LEFT
+                isAntiAlias = true
+            }
+            canvas.drawText(label, width - 66f, rowY, pRight)
+            canvas.drawText("$value $currencyLabel", 66f, rowY, pLeft)
+        }
+
+        drawSummaryRow("إجمالي الفاتورة:", formatMoney(totalAmount), summaryTop + 36f)
+        drawSummaryRow("المدفوع:", formatMoney(paidAmount), summaryTop + 72f)
+        drawSummaryRow("المتبقي:", formatMoney(remainingAmount), summaryTop + 110f, highlight = true)
+
+        val footerPaint = Paint().apply {
+            color = Color.parseColor("#475569")
+            textSize = 19f
+            textAlign = Paint.Align.CENTER
+            isAntiAlias = true
+        }
+        canvas.drawText(footerText, width / 2f, height - 38f, footerPaint)
+
+        return bitmap
+    }
+
+    private fun normalizePhone(rawPhone: String): String {
+        val digits = rawPhone.filter { it.isDigit() }
+        return when {
+            digits.startsWith("00967") -> digits.removePrefix("00")
+            digits.startsWith("967") -> digits
+            digits.startsWith("7") && digits.length == 9 -> "967$digits"
+            else -> digits
+        }
+    }
 
     fun printInvoice(
         context: Context,
@@ -27,7 +399,7 @@ object InvoicePrint {
         issuedAt: Date = Date()
     ) {
         val prefs = context.getSharedPreferences("baqalati_settings", Context.MODE_PRIVATE)
-        val storeName = StoreBranding.getStoreName(prefs)
+        val storeName = StoreBranding.getStoreName(prefs).ifBlank { "بقالتي" }
         val logoHeaderHtml = StoreBranding.buildHtmlLogoHeader(context, prefs)
         val footerText = prefs.getString("receipt_footer", "شكراً لتعاملكم معنا")
             .orEmpty()
