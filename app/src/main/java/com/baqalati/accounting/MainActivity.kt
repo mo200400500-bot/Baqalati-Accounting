@@ -296,7 +296,7 @@ class MainActivity : ComponentActivity() {
     private var pendingImportAction: ((Uri) -> Unit)? = null
 
     private val createBackupLauncher = registerForActivityResult(
-        ActivityResultContracts.CreateDocument("application/octet-stream")
+        ActivityResultContracts.CreateDocument("application/zip")
     ) { uri ->
         val action = pendingExportAction
         pendingExportAction = null
@@ -1457,9 +1457,9 @@ private fun BaqalatiApp(
                         onClick = {
                             drawerOpen = false
                             val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-                            onExportBackup("baqalati_backup_$stamp.db") { targetUri ->
+                            onExportBackup("baqalati_backup_$stamp.zip") { targetUri ->
                                 runCatching {
-                                    exportDatabaseToUri(context, db, targetUri)
+                                    BackupRestore.export(context, db, targetUri)
                                     refresh++
                                     globalBannerMessage = "تم تصدير النسخة الاحتياطية بنجاح"
                                 }.onFailure {
@@ -1476,7 +1476,7 @@ private fun BaqalatiApp(
                             drawerOpen = false
                             onImportBackup { sourceUri ->
                                 runCatching {
-                                    importDatabaseFromUri(context, db, sourceUri)
+                                    BackupRestore.restore(context, db, sourceUri)
                                     refresh++
                                     globalBannerMessage = "تم استعادة النسخة الاحتياطية بنجاح"
                                 }.onFailure {

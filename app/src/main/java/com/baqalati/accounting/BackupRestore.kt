@@ -40,10 +40,18 @@ object BackupRestore {
                 else -> Unit
             }
         }
-        database.writableDatabase.rawQuery("PRAGMA wal_checkpoint(FULL)", null).use { }
+        database.writableDatabase.rawQuery("PRAGMA wal_checkpoint(FULL)", null).use { cursor ->
+            check(cursor.moveToFirst() && cursor.columnCount >= 3) {
+                "تعذر التحقق من حفظ معاملات قاعدة البيانات"
+            }
+            val busy = cursor.getInt(0)
+            val logFrames = cursor.getInt(1)
+            val checkpointedFrames = cursor.getInt(2)
+            check(busy == 0 && (logFrames < 0 || checkpointedFrames >= logFrames)) {
+                "تعذر إكمال حفظ معاملات قاعدة البيانات؛ أُلغيت عملية النسخ لحماية البيانات"
+            }
+        }
         database.close()
-        File(liveDb.absolutePath + "-wal").delete()
-        File(liveDb.absolutePath + "-shm").delete()
         try {
             output.use { stream ->
                 ZipOutputStream(stream).use { zip ->
@@ -223,8 +231,7 @@ object BackupRestore {
             restoreStoreEditor.commit()
             if (previousLogo.exists()) previousLogo.copyTo(logoFile, overwrite = true) else logoFile.delete()
             if (previousBackground.exists()) previousBackground.copyTo(backgroundFile, overwrite = true) else backgroundFile.delete()
-            previousLogo.delete()
-            previousBackground.delete()
+            // الاحتفاظ بملفات التراجع بعد الفشل لحماية بيانات المتجر.
             throw failure
         } finally {
             stagedDb.delete()
@@ -232,7 +239,6 @@ object BackupRestore {
             tempSettings.delete()
             tempLogo.delete()
             tempBackground.delete()
-            previousBackground.delete()
         }
     }
 }
