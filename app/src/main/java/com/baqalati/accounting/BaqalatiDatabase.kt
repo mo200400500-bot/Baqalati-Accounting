@@ -7,8 +7,9 @@ import android.database.sqlite.SQLiteOpenHelper
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
-class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.db", null, 9) {
+class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.db", null, 10) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE products(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,sku TEXT NOT NULL DEFAULT '',category TEXT NOT NULL DEFAULT 'عام',unit TEXT NOT NULL DEFAULT 'حبة',cost REAL NOT NULL DEFAULT 0,price REAL NOT NULL DEFAULT 0,qty REAL NOT NULL DEFAULT 0,min_qty REAL NOT NULL DEFAULT 0,active INTEGER NOT NULL DEFAULT 1)")
         db.execSQL("CREATE TABLE product_units(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id INTEGER NOT NULL,unit_name TEXT NOT NULL,factor REAL NOT NULL DEFAULT 1,price REAL NOT NULL DEFAULT 0,barcode TEXT NOT NULL DEFAULT '',FOREIGN KEY(product_id) REFERENCES products(id))")
@@ -45,6 +46,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         db.execSQL("CREATE INDEX idx_cash_party_date ON cash_entries(party_id,created_at)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(created_at)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_product_units_pid ON product_units(product_id)")
+        installSyncInfrastructure(db)
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -121,7 +123,93 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         if (oldVersion < 9) {
             db.execSQL("CREATE TABLE IF NOT EXISTS journal_vouchers(id INTEGER PRIMARY KEY AUTOINCREMENT,number TEXT NOT NULL UNIQUE,description TEXT NOT NULL,reference TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL)")
         }
+        if (oldVersion < 10) {
+            installSyncInfrastructure(db)
+        }
     }
+
+    /**
+     * Local-first synchronization foundation. This migration is additive: existing rows and
+     * financial balances are preserved. Network delivery is deliberately handled by a later
+     * authenticated sync client; this table is a durable transactional outbox, not a server.
+     */
+    private fun installSyncInfrastructure(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS organization_profile(id INTEGER PRIMARY KEY CHECK(id=1), organization_uuid TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS sync_installation(id INTEGER PRIMARY KEY CHECK(id=1), device_uuid TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS sync_outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, event_uuid TEXT NOT NULL UNIQUE, entity_table TEXT NOT NULL, entity_uuid TEXT NOT NULL, operation TEXT NOT NULL CHECK(operation IN ('INSERT','UPDATE','DELETE')), created_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING','SENT','FAILED')), attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '')")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_sync_outbox_pending ON sync_outbox(status,id)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS sync_conflicts(id INTEGER PRIMARY KEY AUTOINCREMENT, entity_table TEXT NOT NULL, entity_uuid TEXT NOT NULL, local_payload TEXT NOT NULL DEFAULT '', remote_payload TEXT NOT NULL DEFAULT '', detected_at TEXT NOT NULL, resolution TEXT NOT NULL DEFAULT 'OPEN')")
+
+        val tables = listOf(
+            "products" to "id", "product_units" to "id", "parties" to "id",
+            "invoices" to "id", "invoice_items" to "id", "stock_movements" to "id",
+            "cash_entries" to "id", "journal_entries" to "id", "journal_vouchers" to "id",
+            "expenses" to "id", "currencies" to "code", "cash_accounts" to "currency_code",
+            "party_balances" to "party_id || ':' || currency_code",
+            "annual_closings" to "fiscal_year", "annual_opening_balances" to "id"
+        )
+        val uuidExpr = "lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))),2) || '-' || substr('89ab',(random() & 3) + 1,1) || substr(lower(hex(randomblob(2))),2) || '-' || lower(hex(randomblob(6)))"
+        tables.forEach { (table, keyExpression) ->
+            val columns = mutableSetOf<String>()
+            db.rawQuery("PRAGMA table_info(`$table`)", null).use { c ->
+                val nameIndex = c.getColumnIndex("name")
+                while (c.moveToNext()) columns += c.getString(nameIndex)
+            }
+            if ("sync_uuid" !in columns) db.execSQL("ALTER TABLE `$table` ADD COLUMN sync_uuid TEXT")
+            db.execSQL("UPDATE `$table` SET sync_uuid=$uuidExpr WHERE sync_uuid IS NULL OR sync_uuid=''")
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_${table}_sync_uuid ON `$table`(sync_uuid)")
+
+            listOf("INSERT", "UPDATE", "DELETE").forEach { operation ->
+                val trigger = "trg_sync_${table}_${operation.lowercase(Locale.US)}"
+                db.execSQL("DROP TRIGGER IF EXISTS `$trigger`")
+                val triggerSql = when (operation) {
+                    "INSERT" -> """
+                        CREATE TRIGGER `$trigger` AFTER INSERT ON `$table`
+                        BEGIN
+                          UPDATE `$table` SET sync_uuid=$uuidExpr
+                          WHERE rowid=NEW.rowid AND (sync_uuid IS NULL OR sync_uuid='');
+                          INSERT INTO sync_outbox(event_uuid,entity_table,entity_uuid,operation,created_at)
+                          VALUES($uuidExpr,'$table',COALESCE((SELECT sync_uuid FROM `$table` WHERE rowid=NEW.rowid),CAST(NEW.$keyExpression AS TEXT)),'INSERT',datetime('now'));
+                        END
+                    """.trimIndent()
+                    "UPDATE" -> """
+                        CREATE TRIGGER `$trigger` AFTER UPDATE ON `$table`
+                        WHEN NEW.sync_uuid IS OLD.sync_uuid
+                        BEGIN
+                          INSERT INTO sync_outbox(event_uuid,entity_table,entity_uuid,operation,created_at)
+                          VALUES($uuidExpr,'$table',COALESCE(NEW.sync_uuid,CAST(NEW.$keyExpression AS TEXT)),'UPDATE',datetime('now'));
+                        END
+                    """.trimIndent()
+                    else -> """
+                        CREATE TRIGGER `$trigger` AFTER DELETE ON `$table`
+                        BEGIN
+                          INSERT INTO sync_outbox(event_uuid,entity_table,entity_uuid,operation,created_at)
+                          VALUES($uuidExpr,'$table',COALESCE(OLD.sync_uuid,CAST(OLD.$keyExpression AS TEXT)),'DELETE',datetime('now'));
+                        END
+                    """.trimIndent()
+                }
+                db.execSQL(triggerSql)
+            }
+        }
+        val stamp = now()
+        db.execSQL("INSERT OR IGNORE INTO organization_profile(id,organization_uuid,name,created_at) VALUES(1,?,?,?)", arrayOf(UUID.randomUUID().toString(), "", stamp))
+        db.execSQL("INSERT OR IGNORE INTO sync_installation(id,device_uuid,created_at) VALUES(1,?,?)", arrayOf(UUID.randomUUID().toString(), stamp))
+    }
+
+    /** Number of local changes waiting for a future authenticated sync worker. */
+    fun pendingSyncCount(): Int = readableDatabase.rawQuery(
+        "SELECT COUNT(*) FROM sync_outbox WHERE status IN ('PENDING','FAILED')", null
+    ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+
+    /** Stable device identifier used to distinguish locally-created records across installations. */
+    fun deviceUuid(): String = readableDatabase.rawQuery(
+        "SELECT device_uuid FROM sync_installation WHERE id=1", null
+    ).use { if (it.moveToFirst()) it.getString(0) else "" }
+
+    /** Stable organization identifier; the current product scope intentionally supports one store. */
+    fun organizationUuid(): String = readableDatabase.rawQuery(
+        "SELECT organization_uuid FROM organization_profile WHERE id=1", null
+    ).use { if (it.moveToFirst()) it.getString(0) else "" }
 
     private fun now() = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
     private fun values(block: ContentValues.() -> Unit) = ContentValues().apply(block)

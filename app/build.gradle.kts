@@ -4,14 +4,16 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val configuredReleaseStorePath = providers.gradleProperty("RELEASE_STORE_FILE").orElse("../keystore/release.jks").get()
+val configuredReleaseStoreFile = file(configuredReleaseStorePath)
+
 android {
     namespace = "com.baqalati.accounting"
     compileSdk = 35
 
     signingConfigs {
         create("release") {
-            val storePath = providers.gradleProperty("RELEASE_STORE_FILE").orElse("../keystore/release.jks").get()
-            storeFile = file(storePath)
+            storeFile = configuredReleaseStoreFile
             storePassword = providers.gradleProperty("RELEASE_STORE_PASSWORD").orElse("").get()
             keyAlias = providers.gradleProperty("RELEASE_KEY_ALIAS").orElse("").get()
             keyPassword = providers.gradleProperty("RELEASE_KEY_PASSWORD").orElse("").get()
@@ -22,20 +24,18 @@ android {
         applicationId = "com.baqalati.accounting"
         minSdk = 24
         targetSdk = 35
-        versionCode = 11
-        versionName = "0.8.2-alpha"
+        versionCode = 13
+        versionName = "0.9.0-alpha"
     }
 
     buildTypes {
         release {
-            val hasReleaseStore = file(providers.gradleProperty("RELEASE_STORE_FILE").orElse("../keystore/release.jks").get()).exists()
-            if (hasReleaseStore) {
-                signingConfig = signingConfigs.getByName("release")
-            }
+            val hasReleaseStore = configuredReleaseStoreFile.exists() && configuredReleaseStoreFile.length() > 0
+            // Debug builds remain buildable without a release key. Release tasks are guarded below.
+            signingConfig = if (hasReleaseStore) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
             isMinifyEnabled = false
         }
         debug {
-            applicationIdSuffix = ".restoretest"
             signingConfig = signingConfigs.getByName("debug")
         }
     }
@@ -68,4 +68,15 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
+}
+
+// Never publish a Release APK signed with the debug certificate.
+tasks.configureEach {
+    if (name == "assembleRelease" || name == "bundleRelease") {
+        doFirst {
+            if (!configuredReleaseStoreFile.exists() || configuredReleaseStoreFile.length() == 0L) {
+                throw GradleException("مفتاح توقيع Release غير موجود. لا يجوز إصدار نسخة Release موقعة بمفتاح Debug.")
+            }
+        }
+    }
 }
