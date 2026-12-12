@@ -82,7 +82,7 @@ object BackupRestore {
         val tempDb = File(context.cacheDir, "baqalati-restore.db")
         val tempSettings = File(context.cacheDir, "baqalati-restore-settings.json")
         val tempLogo = File(context.cacheDir, "baqalati-restore-logo.png")
-        val tempBackground = File(context.cacheDir, "baqalati-restore-background.jpg")
+        val tempBackground = File(context.cacheDir, "baqalati-restore-background.png")
         tempDb.delete()
         tempSettings.delete()
         tempLogo.delete()
@@ -110,9 +110,25 @@ object BackupRestore {
                 if (it.moveToFirst()) it.getString(0) else "failed"
             }
             check(integrity == "ok") { "النسخة الاحتياطية تالفة: $integrity" }
+
+            val foreignKeyErrors = checkDb.rawQuery("PRAGMA foreign_key_check", null).use {
+                it.count
+            }
+            check(foreignKeyErrors == 0) {
+                "النسخة الاحتياطية تحتوي على علاقات سجلات غير سليمة: $foreignKeyErrors"
+            }
+
             val version = checkDb.version
-            check(version in 1..9) { "إصدار قاعدة البيانات غير متوافق: $version" }
-            val requiredTables = listOf("products", "parties", "invoices", "invoice_items", "cash_entries")
+            check(version == 9) {
+                "إصدار قاعدة البيانات غير متوافق مع النسخة الحالية: $version"
+            }
+            val requiredTables = listOf(
+                "products", "product_units", "parties", "invoices",
+                "invoice_items", "stock_movements", "cash_entries",
+                "journal_entries", "journal_vouchers", "expenses",
+                "currencies", "cash_accounts", "party_balances",
+                "annual_closings", "annual_opening_balances"
+            )
             val tableCount = checkDb.rawQuery(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN (${requiredTables.joinToString(",") { "'${it}'" }})", null
             ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
@@ -190,12 +206,13 @@ object BackupRestore {
             }
             check(editor.commit() && storeEditor.commit()) { "تعذر استبدال إعدادات التطبيق" }
 
+            // لا تستبدل الصور الحالية إذا لم تتضمن النسخة الاحتياطية صوراً.
             if (tempLogo.exists()) {
                 tempLogo.copyTo(logoFile, overwrite = true)
-            } else {
-                logoFile.delete()
             }
-            if (tempBackground.exists()) tempBackground.copyTo(backgroundFile, overwrite = true) else backgroundFile.delete()
+            if (tempBackground.exists()) {
+                tempBackground.copyTo(backgroundFile, overwrite = true)
+            }
             previousDb.delete()
             previousLogo.delete()
             previousBackground.delete()

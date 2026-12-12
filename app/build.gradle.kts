@@ -35,6 +35,7 @@ android {
             isMinifyEnabled = false
         }
         debug {
+            applicationIdSuffix = ".restoretest"
             signingConfig = signingConfigs.getByName("debug")
         }
     }
