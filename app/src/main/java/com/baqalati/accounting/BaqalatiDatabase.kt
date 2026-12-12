@@ -9,7 +9,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
-class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.db", null, 10) {
+class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.db", null, 11) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE products(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,sku TEXT NOT NULL DEFAULT '',category TEXT NOT NULL DEFAULT 'عام',unit TEXT NOT NULL DEFAULT 'حبة',cost REAL NOT NULL DEFAULT 0,price REAL NOT NULL DEFAULT 0,qty REAL NOT NULL DEFAULT 0,min_qty REAL NOT NULL DEFAULT 0,active INTEGER NOT NULL DEFAULT 1)")
         db.execSQL("CREATE TABLE product_units(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id INTEGER NOT NULL,unit_name TEXT NOT NULL,factor REAL NOT NULL DEFAULT 1,price REAL NOT NULL DEFAULT 0,barcode TEXT NOT NULL DEFAULT '',FOREIGN KEY(product_id) REFERENCES products(id))")
@@ -47,6 +47,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(created_at)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_product_units_pid ON product_units(product_id)")
         installSyncInfrastructure(db)
+        installSyncPayloadInfrastructure(db)
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -126,6 +127,9 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         if (oldVersion < 10) {
             installSyncInfrastructure(db)
         }
+        if (oldVersion < 11) {
+            installSyncPayloadInfrastructure(db)
+        }
     }
 
     /**
@@ -194,6 +198,86 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         val stamp = now()
         db.execSQL("INSERT OR IGNORE INTO organization_profile(id,organization_uuid,name,created_at) VALUES(1,?,?,?)", arrayOf(UUID.randomUUID().toString(), "", stamp))
         db.execSQL("INSERT OR IGNORE INTO sync_installation(id,device_uuid,created_at) VALUES(1,?,?)", arrayOf(UUID.randomUUID().toString(), stamp))
+    }
+
+    /**
+     * Adds immutable JSON snapshots to the local outbox. Existing rows are preserved.
+     * These snapshots are transport envelopes; the cloud layer still validates membership,
+     * permissions and optimistic versions before accepting them.
+     */
+    private fun installSyncPayloadInfrastructure(db: SQLiteDatabase) {
+        val additions = listOf(
+            "payload TEXT NOT NULL DEFAULT '{}'",
+            "organization_uuid TEXT NOT NULL DEFAULT ''",
+            "device_uuid TEXT NOT NULL DEFAULT ''",
+            "actor_user_id TEXT NOT NULL DEFAULT ''"
+        )
+        val existing = mutableSetOf<String>()
+        db.rawQuery("PRAGMA table_info(sync_outbox)", null).use { c ->
+            while (c.moveToNext()) existing += c.getString(c.getColumnIndexOrThrow("name"))
+        }
+        additions.forEach { definition ->
+            val column = definition.substringBefore(' ')
+            if (column !in existing) db.execSQL("ALTER TABLE sync_outbox ADD COLUMN $definition")
+        }
+
+        val tables = listOf(
+            "products" to "id", "product_units" to "id", "parties" to "id",
+            "invoices" to "id", "invoice_items" to "id", "stock_movements" to "id",
+            "cash_entries" to "id", "journal_entries" to "id", "journal_vouchers" to "id",
+            "expenses" to "id", "currencies" to "code", "cash_accounts" to "currency_code",
+            "party_balances" to "party_id || ':' || currency_code",
+            "annual_closings" to "fiscal_year", "annual_opening_balances" to "id"
+        )
+        val uuidExpr = "lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))),2) || '-' || substr('89ab',(random() & 3) + 1,1) || substr(lower(hex(randomblob(2))),2) || '-' || lower(hex(randomblob(6)))"
+        tables.forEach { (table, keyExpression) ->
+            val columns = mutableListOf<String>()
+            db.rawQuery("PRAGMA table_info(`$table`)", null).use { c ->
+                val ix = c.getColumnIndexOrThrow("name")
+                while (c.moveToNext()) columns += c.getString(ix)
+            }
+            val jsonCurrent = columns.flatMap { listOf("'${it.replace("'", "''")}'", "`$it`") }.joinToString(",")
+            val jsonNew = columns.flatMap { listOf("'${it.replace("'", "''")}'", "NEW.`$it`") }.joinToString(",")
+            val jsonOld = columns.flatMap { listOf("'${it.replace("'", "''")}'", "OLD.`$it`") }.joinToString(",")
+            listOf("INSERT", "UPDATE", "DELETE").forEach { operation ->
+                val trigger = "trg_sync_${table}_${operation.lowercase(Locale.US)}"
+                db.execSQL("DROP TRIGGER IF EXISTS `$trigger`")
+                val sql = when (operation) {
+                    "INSERT" -> """
+                        CREATE TRIGGER `$trigger` AFTER INSERT ON `$table`
+                        BEGIN
+                          UPDATE `$table` SET sync_uuid=$uuidExpr WHERE rowid=NEW.rowid AND (sync_uuid IS NULL OR sync_uuid='');
+                          INSERT INTO sync_outbox(event_uuid,entity_table,entity_uuid,operation,created_at,payload,organization_uuid,device_uuid)
+                          SELECT $uuidExpr,'$table',sync_uuid,'INSERT',datetime('now'),json_object($jsonCurrent),
+                            COALESCE((SELECT organization_uuid FROM organization_profile WHERE id=1),''),
+                            COALESCE((SELECT device_uuid FROM sync_installation WHERE id=1),'')
+                          FROM `$table` WHERE rowid=NEW.rowid;
+                        END
+                    """.trimIndent()
+                    "UPDATE" -> """
+                        CREATE TRIGGER `$trigger` AFTER UPDATE ON `$table`
+                        WHEN NEW.sync_uuid IS OLD.sync_uuid
+                        BEGIN
+                          INSERT INTO sync_outbox(event_uuid,entity_table,entity_uuid,operation,created_at,payload,organization_uuid,device_uuid)
+                          VALUES($uuidExpr,'$table',COALESCE(NEW.sync_uuid,CAST(NEW.$keyExpression AS TEXT)),'UPDATE',datetime('now'),json_object($jsonNew),
+                            COALESCE((SELECT organization_uuid FROM organization_profile WHERE id=1),''),
+                            COALESCE((SELECT device_uuid FROM sync_installation WHERE id=1),''));
+                        END
+                    """.trimIndent()
+                    else -> """
+                        CREATE TRIGGER `$trigger` AFTER DELETE ON `$table`
+                        BEGIN
+                          INSERT INTO sync_outbox(event_uuid,entity_table,entity_uuid,operation,created_at,payload,organization_uuid,device_uuid)
+                          VALUES($uuidExpr,'$table',COALESCE(OLD.sync_uuid,CAST(OLD.$keyExpression AS TEXT)),'DELETE',datetime('now'),json_object($jsonOld),
+                            COALESCE((SELECT organization_uuid FROM organization_profile WHERE id=1),''),
+                            COALESCE((SELECT device_uuid FROM sync_installation WHERE id=1),''));
+                        END
+                    """.trimIndent()
+                }
+                db.execSQL(sql)
+            }
+        }
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_sync_outbox_org_device ON sync_outbox(organization_uuid,device_uuid,id)")
     }
 
     /** Number of local changes waiting for a future authenticated sync worker. */
