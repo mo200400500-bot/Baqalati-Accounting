@@ -36,7 +36,7 @@ jobs:
         env:
           DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
         run: |
-          supabase db push --include-all --password "$DB_PASSWORD"
+          supabase db push --remote --include-all --password "$DB_PASSWORD"
 
       - name: Deploy employee management function
         env:
