@@ -42,5 +42,5 @@ jobs:
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
         run: |
-          supabase functions deploy manage-employee \
+          supabase functions deploy manage-employee --yes \
             --project-ref qssrzsripjfwijbmhldf
