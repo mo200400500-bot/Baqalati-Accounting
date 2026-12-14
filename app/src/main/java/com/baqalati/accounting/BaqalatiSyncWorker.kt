@@ -1,0 +1,102 @@
+package com.baqalati.accounting
+
+import android.content.Context
+import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.Worker
+import androidx.work.WorkerParameters
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+/** Durable transport stage. Remote events are journaled locally; FK-dependent application is deliberately gated. */
+class BaqalatiSyncWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
+    override fun doWork(): Result {
+        val session = BaqalatiCloud.session(applicationContext) ?: return Result.success()
+        val db = BaqalatiDatabase(applicationContext)
+        return try {
+            db.seedInitialSyncOutbox()
+            val sql = db.readableDatabase
+            val org = db.organizationUuid()
+            val device = db.deviceUuid()
+            if (org.isBlank() || device.isBlank()) return Result.success()
+            val events = JSONArray()
+            val selected = mutableListOf<Pending>()
+            sql.rawQuery("""SELECT o.id,o.event_uuid,o.entity_table,o.entity_uuid,o.operation,o.payload,
+                COALESCE(v.version,0) base_version,o.device_uuid
+                FROM sync_outbox o LEFT JOIN sync_entity_versions v
+                ON v.entity_table=o.entity_table AND v.entity_uuid=o.entity_uuid
+                WHERE o.status IN ('PENDING','FAILED') AND o.organization_uuid=?
+                AND o.id=(SELECT MAX(x.id) FROM sync_outbox x WHERE x.entity_table=o.entity_table AND x.entity_uuid=o.entity_uuid AND x.status IN ('PENDING','FAILED'))
+                ORDER BY o.id LIMIT 50""", arrayOf(org)).use { c ->
+                while (c.moveToNext()) {
+                    val p = Pending(c.getLong(0),c.getString(1),c.getString(2),c.getString(3),c.getString(4),c.getString(5),c.getLong(6))
+                    selected += p
+                    events.put(JSONObject().put("event_uuid",p.event).put("entity_table",p.table).put("entity_uuid",p.uuid)
+                        .put("operation",p.operation).put("payload",JSONObject(p.payload)).put("base_version",p.baseVersion).put("device_uuid",device))
+                }
+            }
+            if (events.length() > 0) {
+                val result = BaqalatiCloud.pushSyncEvents(session, events)
+                val accepted = result.optJSONArray("accepted") ?: JSONArray()
+                val conflicts = result.optJSONArray("conflicts") ?: JSONArray()
+                val writable = db.writableDatabase
+                writable.beginTransaction()
+                try {
+                    for (p in selected) {
+                        val ok = (0 until accepted.length()).any { accepted.optString(it) == p.event }
+                        val conflict = (0 until conflicts.length()).map { conflicts.optJSONObject(it) }.firstOrNull { it?.optString("event_uuid") == p.event }
+                        when {
+                            ok -> {
+                                writable.execSQL("UPDATE sync_outbox SET status='SENT',attempts=attempts+1,last_error='' WHERE entity_table=? AND entity_uuid=? AND id<=? AND status IN ('PENDING','FAILED')", arrayOf(p.table,p.uuid,p.id))
+                                writable.execSQL("INSERT INTO sync_entity_versions(entity_table,entity_uuid,version) VALUES(?,?,?) ON CONFLICT(entity_table,entity_uuid) DO UPDATE SET version=excluded.version", arrayOf(p.table,p.uuid,p.baseVersion+1))
+                            }
+                            conflict != null -> {
+                                writable.execSQL("UPDATE sync_outbox SET status='FAILED',attempts=attempts+1,last_error=? WHERE entity_table=? AND entity_uuid=? AND id<=? AND status IN ('PENDING','FAILED')", arrayOf("CONFLICT_REMOTE_VERSION_${conflict.optLong("expected_version")}",p.table,p.uuid,p.id))
+                                writable.execSQL("INSERT OR IGNORE INTO sync_conflicts(entity_table,entity_uuid,local_payload,remote_payload,detected_at,resolution) VALUES(?,?,?,?,datetime('now'),'OPEN')", arrayOf(p.table,p.uuid,p.payload,conflict.toString()))
+                            }
+                        }
+                    }
+                    writable.setTransactionSuccessful()
+                } finally { writable.endTransaction() }
+            }
+            val runtime = db.readableDatabase.rawQuery("SELECT pull_cursor FROM sync_runtime WHERE id=1", null).use { if (it.moveToFirst()) it.getLong(0) else 0L }
+            val pulled = BaqalatiCloud.pullSyncEvents(session, runtime, 200)
+            val incoming = pulled.optJSONArray("events") ?: JSONArray()
+            val next = pulled.optLong("next_cursor", runtime)
+            val writable = db.writableDatabase
+            writable.beginTransaction()
+            try {
+                for (i in 0 until incoming.length()) {
+                    val event = incoming.getJSONObject(i)
+                    writable.execSQL("INSERT OR IGNORE INTO sync_inbox(remote_id,event_uuid,payload,received_at,applied) VALUES(?,?,?,datetime('now'),0)",
+                        arrayOf(event.optLong("id"),event.getString("event_uuid"),event.toString()))
+                }
+                writable.execSQL("UPDATE sync_runtime SET pull_cursor=?,last_sync_at=datetime('now'),last_error='' WHERE id=1", arrayOf(next))
+                writable.setTransactionSuccessful()
+            } finally { writable.endTransaction() }
+            Result.success()
+        } catch (e: Exception) {
+            runCatching { db.writableDatabase.execSQL("UPDATE sync_runtime SET last_error=? WHERE id=1", arrayOf(e.message ?: "SYNC_ERROR")) }
+            if (runAttemptCount < 5) Result.retry() else Result.failure()
+        }
+    }
+    private data class Pending(val id:Long,val event:String,val table:String,val uuid:String,val operation:String,val payload:String,val baseVersion:Long)
+
+    companion object {
+        private const val UNIQUE = "baqalati-cloud-sync"
+        fun schedule(context: Context) {
+            val request = PeriodicWorkRequestBuilder<BaqalatiSyncWorker>(15, TimeUnit.MINUTES)
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
+            WorkManager.getInstance(context).enqueueUniquePeriodicWork(UNIQUE, ExistingPeriodicWorkPolicy.UPDATE, request)
+        }
+        fun runNow(context: Context) {
+            val request = androidx.work.OneTimeWorkRequestBuilder<BaqalatiSyncWorker>()
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
+            WorkManager.getInstance(context).enqueue(request)
+        }
+    }
+}

@@ -83,6 +83,9 @@ internal fun CloudAccountScreen(db: BaqalatiDatabase, onMessage: (String) -> Uni
                                 }
                                 BaqalatiCloud.registerDevice(current, db.deviceUuid(), "${Build.MANUFACTURER} ${Build.MODEL}")
                                 db.setOrganizationProfile(organization, organizationName)
+                                db.seedInitialSyncOutbox()
+                                BaqalatiSyncWorker.schedule(context)
+                                BaqalatiSyncWorker.runNow(context)
                                 orgUuid = organization
                                 role = membership?.second ?: "OWNER"
                                 "تم ربط الهاتف بالمنشأة بنجاح. الدور: ${role.ifBlank { "عضو" }}"
@@ -91,7 +94,16 @@ internal fun CloudAccountScreen(db: BaqalatiDatabase, onMessage: (String) -> Uni
                             Icon(Icons.Default.CloudDone, null); Spacer(Modifier.width(8.dp)); Text("ربط / إنشاء المنشأة وتسجيل الجهاز")
                         }
                     } else {
-                        Text("هذا الهاتف مسجل ضمن المنشأة. المزامنة المحاسبية الثنائية لم تُفعّل بعد.")
+                        Text("المزامنة السحابية تعمل على رفع سجل التغييرات واستقبال أحداث الأجهزة الأخرى. تطبيق السجلات المرتبطة محلياً ينتظر استكمال ربط UUID للعلاقات لضمان سلامة الفواتير والمخزون.")
+                        Text(db.syncRuntimeSummary(), style = MaterialTheme.typography.bodySmall)
+                        Button(onClick = {
+                            db.seedInitialSyncOutbox()
+                            BaqalatiSyncWorker.schedule(context)
+                            BaqalatiSyncWorker.runNow(context)
+                            message = "تم وضع المزامنة في قائمة التنفيذ؛ ستعمل عند توفر الإنترنت."
+                        }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.Default.CloudDone, null); Spacer(Modifier.width(8.dp)); Text("مزامنة الآن")
+                        }
                     }
                     OutlinedButton(onClick = {
                         BaqalatiCloud.clearSession(context)

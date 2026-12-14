@@ -9,7 +9,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
-class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.db", null, 11) {
+class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.db", null, 12) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE products(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,sku TEXT NOT NULL DEFAULT '',category TEXT NOT NULL DEFAULT 'عام',unit TEXT NOT NULL DEFAULT 'حبة',cost REAL NOT NULL DEFAULT 0,price REAL NOT NULL DEFAULT 0,qty REAL NOT NULL DEFAULT 0,min_qty REAL NOT NULL DEFAULT 0,active INTEGER NOT NULL DEFAULT 1)")
         db.execSQL("CREATE TABLE product_units(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id INTEGER NOT NULL,unit_name TEXT NOT NULL,factor REAL NOT NULL DEFAULT 1,price REAL NOT NULL DEFAULT 0,barcode TEXT NOT NULL DEFAULT '',FOREIGN KEY(product_id) REFERENCES products(id))")
@@ -48,6 +48,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_product_units_pid ON product_units(product_id)")
         installSyncInfrastructure(db)
         installSyncPayloadInfrastructure(db)
+        installSyncRuntimeInfrastructure(db)
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -130,6 +131,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         if (oldVersion < 11) {
             installSyncPayloadInfrastructure(db)
         }
+        if (oldVersion < 12) installSyncRuntimeInfrastructure(db)
     }
 
     /**
@@ -278,6 +280,48 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
             }
         }
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_sync_outbox_org_device ON sync_outbox(organization_uuid,device_uuid,id)")
+    }
+
+
+    private fun installSyncRuntimeInfrastructure(db: SQLiteDatabase) {
+        val cols = mutableSetOf<String>()
+        db.rawQuery("PRAGMA table_info(sync_outbox)", null).use { c ->
+            while (c.moveToNext()) cols += c.getString(c.getColumnIndexOrThrow("name"))
+        }
+        if ("base_version" !in cols) db.execSQL("ALTER TABLE sync_outbox ADD COLUMN base_version INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("CREATE TABLE IF NOT EXISTS sync_entity_versions(entity_table TEXT NOT NULL,entity_uuid TEXT NOT NULL,version INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(entity_table,entity_uuid))")
+        db.execSQL("CREATE TABLE IF NOT EXISTS sync_inbox(remote_id INTEGER PRIMARY KEY,event_uuid TEXT NOT NULL UNIQUE,payload TEXT NOT NULL,received_at TEXT NOT NULL,applied INTEGER NOT NULL DEFAULT 0,apply_error TEXT NOT NULL DEFAULT '')")
+        db.execSQL("CREATE TABLE IF NOT EXISTS sync_runtime(id INTEGER PRIMARY KEY CHECK(id=1),pull_cursor INTEGER NOT NULL DEFAULT 0,last_sync_at TEXT NOT NULL DEFAULT '',last_error TEXT NOT NULL DEFAULT '')")
+        db.execSQL("INSERT OR IGNORE INTO sync_runtime(id,pull_cursor) VALUES(1,0)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_sync_inbox_pending ON sync_inbox(applied,remote_id)")
+    }
+
+    fun syncRuntimeSummary(): String {
+        val d = readableDatabase
+        fun count(sql: String) = d.rawQuery(sql, null).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+        val pending = count("SELECT COUNT(*) FROM sync_outbox WHERE status IN ('PENDING','FAILED')")
+        val received = count("SELECT COUNT(*) FROM sync_inbox WHERE applied=0")
+        val cursor = d.rawQuery("SELECT pull_cursor FROM sync_runtime WHERE id=1", null).use { if (it.moveToFirst()) it.getLong(0) else 0L }
+        return "بانتظار الرفع: $pending — أحداث مستلمة تنتظر الربط المحلي: $received — مؤشر السحابة: $cursor"
+    }
+
+    fun seedInitialSyncOutbox() {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val tables = listOf("products","product_units","parties","invoices","invoice_items","stock_movements","cash_entries","journal_entries","journal_vouchers","expenses","currencies","cash_accounts","party_balances","annual_closings","annual_opening_balances")
+            for (table in tables) {
+                val columns = mutableListOf<String>()
+                db.rawQuery("PRAGMA table_info(`$table`)", null).use { c -> while (c.moveToNext()) columns += c.getString(c.getColumnIndexOrThrow("name")) }
+                if (columns.isEmpty() || "sync_uuid" !in columns) continue
+                val json = columns.flatMap { listOf("'${it.replace("'", "''")}'", "`$it`") }.joinToString(",")
+                db.execSQL("""INSERT INTO sync_outbox(event_uuid,entity_table,entity_uuid,operation,created_at,payload,organization_uuid,device_uuid,base_version)
+                    SELECT lower(hex(randomblob(16))),'$table',sync_uuid,'INSERT',datetime('now'),json_object($json),
+                    (SELECT organization_uuid FROM organization_profile WHERE id=1),(SELECT device_uuid FROM sync_installation WHERE id=1),0
+                    FROM `$table` t WHERE NOT EXISTS(SELECT 1 FROM sync_outbox o WHERE o.entity_table='$table' AND o.entity_uuid=t.sync_uuid)""")
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
     }
 
     /** Number of local changes waiting for a future authenticated sync worker. */
