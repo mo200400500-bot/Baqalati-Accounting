@@ -281,6 +281,15 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
     }
 
     /** Number of local changes waiting for a future authenticated sync worker. */
+    /** Stores the cloud organization identity used by local outbox triggers. */
+    fun setOrganizationProfile(organizationUuid: String, name: String) {
+        require(organizationUuid.matches(Regex("^[0-9a-fA-F-]{36}$"))) { "معرّف المنشأة غير صالح" }
+        writableDatabase.execSQL(
+            "UPDATE organization_profile SET organization_uuid=?, name=? WHERE id=1",
+            arrayOf(organizationUuid.lowercase(Locale.US), name.trim())
+        )
+    }
+
     fun pendingSyncCount(): Int = readableDatabase.rawQuery(
         "SELECT COUNT(*) FROM sync_outbox WHERE status IN ('PENDING','FAILED')", null
     ).use { if (it.moveToFirst()) it.getInt(0) else 0 }

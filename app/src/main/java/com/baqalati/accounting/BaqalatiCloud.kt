@@ -1,0 +1,127 @@
+package com.baqalati.accounting
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+internal object BaqalatiCloud {
+    const val PROJECT_URL = "https://qssrzsripjfwijbmhldf.supabase.co"
+    private val ANON_KEY: String get() = BuildConfig.SUPABASE_ANON_KEY.also { require(it.isNotBlank()) { "مفتاح Supabase العام غير مضبوط في إعدادات البناء" } }
+    private const val PREFS = "baqalati_cloud_secure"
+    private const val TOKEN = "session_blob"
+    private const val KEY_ALIAS = "baqalati_cloud_session_v1"
+
+    data class Session(val accessToken: String, val refreshToken: String, val userId: String, val username: String)
+
+    fun session(context: Context): Session? = runCatching {
+        val blob = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(TOKEN, null) ?: return null
+        val raw = decrypt(blob)
+        val j = JSONObject(raw)
+        Session(j.getString("access_token"), j.getString("refresh_token"), j.getString("user_id"), j.getString("username"))
+    }.getOrNull()
+
+    fun saveSession(context: Context, session: Session) {
+        val j = JSONObject().put("access_token", session.accessToken).put("refresh_token", session.refreshToken)
+            .put("user_id", session.userId).put("username", session.username)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(TOKEN, encrypt(j.toString())).apply()
+    }
+
+    fun clearSession(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(TOKEN).apply()
+    }
+
+    fun signIn(context: Context, username: String, password: String): Session {
+        val body = JSONObject().put("username", username.trim().lowercase()).put("password", password)
+        val response = request("POST", "/functions/v1/sign-in-username", body, null)
+        val user = response.getJSONObject("user")
+        val session = Session(response.getString("access_token"), response.getString("refresh_token"), user.getString("id"), user.getString("username"))
+        saveSession(context, session)
+        return session
+    }
+
+    fun createOrganization(session: Session, name: String): String {
+        val result = request("POST", "/rest/v1/rpc/create_organization",
+            JSONObject().put("p_name", name.trim()), session.accessToken, true)
+        return result.optString("value", result.toString().trim('"'))
+    }
+
+    fun findMembership(session: Session): Pair<String, String>? {
+        val conn = URL("$PROJECT_URL/rest/v1/organization_members?select=organization_id,role,active&user_id=eq.${session.userId}&active=eq.true&limit=1").openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = "GET"
+            conn.setRequestProperty("apikey", ANON_KEY)
+            conn.setRequestProperty("Authorization", "Bearer ${session.accessToken}")
+            conn.connectTimeout = 15000; conn.readTimeout = 15000
+            val code = conn.responseCode
+            val text = (if (code in 200..299) conn.inputStream else conn.errorStream).bufferedReader().use { it.readText() }
+            if (code !in 200..299) error("تعذر قراءة عضوية المنشأة ($code): $text")
+            val arr = JSONArray(text)
+            if (arr.length() == 0) return null
+            val row = arr.getJSONObject(0)
+            return row.getString("organization_id") to row.getString("role")
+        } finally { conn.disconnect() }
+    }
+
+    fun registerDevice(session: Session, deviceUuid: String, deviceName: String) {
+        request("POST", "/rest/v1/rpc/register_device",
+            JSONObject().put("p_device_uuid", deviceUuid).put("p_device_name", deviceName),
+            session.accessToken, true)
+    }
+
+    private fun request(method: String, path: String, body: JSONObject, token: String?, expectScalar: Boolean = false): JSONObject {
+        val conn = URL(PROJECT_URL + path).openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = method
+            conn.connectTimeout = 20000; conn.readTimeout = 20000
+            conn.setRequestProperty("apikey", ANON_KEY)
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("Accept", "application/json")
+            if (token != null) conn.setRequestProperty("Authorization", "Bearer $token")
+            else conn.setRequestProperty("Authorization", "Bearer $ANON_KEY")
+            conn.doOutput = true
+            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val text = (if (code in 200..299) conn.inputStream else conn.errorStream).bufferedReader().use { it.readText() }
+            if (code !in 200..299) error("استجابة الخادم ($code): $text")
+            if (text.isBlank()) return JSONObject()
+            return runCatching { JSONObject(text) }.getOrElse {
+                if (expectScalar) JSONObject().put("value", text.trim().trim('"')) else JSONObject().put("raw", text)
+            }
+        } finally { conn.disconnect() }
+    }
+
+    private fun key(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        generator.init(KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setRandomizedEncryptionRequired(true).build())
+        return generator.generateKey()
+    }
+
+    private fun encrypt(value: String): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        val bytes = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+        return Base64.encodeToString(bytes, Base64.NO_WRAP)
+    }
+
+    private fun decrypt(value: String): String {
+        val bytes = Base64.decode(value, Base64.NO_WRAP)
+        val iv = bytes.copyOfRange(0, 12)
+        val encrypted = bytes.copyOfRange(12, bytes.size)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, iv))
+        return String(cipher.doFinal(encrypted), Charsets.UTF_8)
+    }
+}

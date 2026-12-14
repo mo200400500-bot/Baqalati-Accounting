@@ -1174,7 +1174,7 @@ private fun SettingActionCard(title: String, description: String, icon: ImageVec
 }
 
 @Composable
-private fun SettingsHubScreen(onStore: () -> Unit, onBackup: () -> Unit, onLicense: () -> Unit, onAnnual: () -> Unit) {
+private fun SettingsHubScreen(onStore: () -> Unit, onBackup: () -> Unit, onLicense: () -> Unit, onAnnual: () -> Unit, onCloud: () -> Unit) {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("مركز إعدادات التطبيق", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Text("إدارة هوية المتجر والنسخ الاحتياطي والترخيص والإقفال المالي من مكان واحد.", color = InkMuted)
@@ -1182,6 +1182,7 @@ private fun SettingsHubScreen(onStore: () -> Unit, onBackup: () -> Unit, onLicen
         SettingActionCard("النسخ الاحتياطي والاستعادة", "نسخ محلي وخارجي وجدولة يومية", Icons.Default.Backup, onBackup)
         SettingActionCard("ترخيص التطبيق", "معرّف الجهاز والتحقق من مفتاح RSA", Icons.Default.VerifiedUser, onLicense)
         SettingActionCard("الإقفال السنوي", "مراجعة الأرصدة وحفظ سجل السنة المالية", Icons.Default.EventAvailable, onAnnual)
+        SettingActionCard("الحساب السحابي والموظفون", "تسجيل الدخول وربط المنشأة وهذا الجهاز", Icons.Default.Cloud, onCloud)
     }
 }
 
@@ -1234,6 +1235,7 @@ private fun BaqalatiApp(
         "ledger" -> "القيود المحاسبية وحركة المخزون"
         "reports" -> "التقارير والختام السنوي"
         "settings" -> "إعدادات بقالتي"
+        "cloud" -> "الحساب السحابي وربط المنشأة"
         "backup" -> "النسخ الاحتياطي والاستعادة"
         "license" -> "ترخيص التطبيق"
         "annual" -> "الإقفال السنوي"
@@ -1380,8 +1382,10 @@ private fun BaqalatiApp(
                         onStore = { showBrandingDialog = true },
                         onBackup = { screen = "backup" },
                         onLicense = { screen = "license" },
-                        onAnnual = { screen = "annual" }
+                        onAnnual = { screen = "annual" },
+                        onCloud = { screen = "cloud" }
                     )
+                    "cloud" -> CloudAccountScreen(db = db, onMessage = { msg -> globalBannerMessage = msg })
                     "backup" -> BackupScreen(db = db, onSaved = { msg -> refresh++; globalBannerMessage = msg })
                     "license" -> LicenseScreen(onLicenseActivated = { globalBannerMessage = "تم تحديث حالة الترخيص"; refresh++ })
                     "annual" -> AnnualClosingScreen(db = db, onSaved = { msg -> refresh++; globalBannerMessage = msg })

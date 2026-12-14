@@ -4,6 +4,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val supabaseAnonKey = providers.gradleProperty("SUPABASE_ANON_KEY").orElse("").get()
 val configuredReleaseStorePath = providers.gradleProperty("RELEASE_STORE_FILE").orElse("../keystore/release.jks").get()
 val configuredReleaseStoreFile = file(configuredReleaseStorePath)
 
@@ -24,8 +25,9 @@ android {
         applicationId = "com.baqalati.accounting"
         minSdk = 24
         targetSdk = 35
-        versionCode = 14
-        versionName = "0.9.1-alpha"
+        versionCode = 15
+        versionName = "0.9.2-alpha"
+        buildConfigField("String", "SUPABASE_ANON_KEY", "\"$supabaseAnonKey\"")
     }
 
     buildTypes {
@@ -51,6 +53,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
