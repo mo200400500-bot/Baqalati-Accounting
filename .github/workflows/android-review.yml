@@ -29,7 +29,11 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - run: ./gradlew --no-daemon :sync-core:test :app:testDebugUnitTest assembleDebug
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: Baqalati-review-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/reports/tests/testDebugUnitTest/**
+            app/build/test-results/testDebugUnitTest/**
+          if-no-files-found: warn
