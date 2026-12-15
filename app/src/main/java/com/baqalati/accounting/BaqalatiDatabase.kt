@@ -171,6 +171,8 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
 
             listOf("INSERT", "UPDATE", "DELETE").forEach { operation ->
                 val trigger = "trg_sync_${table}_${operation.lowercase(Locale.US)}"
+                val newKeyExpression = if (table == "party_balances") "NEW.party_id || ':' || NEW.currency_code" else "NEW.$keyExpression"
+                val oldKeyExpression = if (table == "party_balances") "OLD.party_id || ':' || OLD.currency_code" else "OLD.$keyExpression"
                 db.execSQL("DROP TRIGGER IF EXISTS `$trigger`")
                 val triggerSql = when (operation) {
                     "INSERT" -> """
@@ -179,7 +181,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                           UPDATE `$table` SET sync_uuid=$uuidExpr
                           WHERE rowid=NEW.rowid AND (sync_uuid IS NULL OR sync_uuid='');
                           INSERT INTO sync_outbox(event_uuid,entity_table,entity_uuid,operation,created_at)
-                          VALUES($uuidExpr,'$table',COALESCE((SELECT sync_uuid FROM `$table` WHERE rowid=NEW.rowid),CAST(NEW.$keyExpression AS TEXT)),'INSERT',datetime('now'));
+                          VALUES($uuidExpr,'$table',COALESCE((SELECT sync_uuid FROM `$table` WHERE rowid=NEW.rowid),CAST($newKeyExpression AS TEXT)),'INSERT',datetime('now'));
                         END
                     """.trimIndent()
                     "UPDATE" -> """
@@ -187,14 +189,14 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                         WHEN NEW.sync_uuid IS OLD.sync_uuid
                         BEGIN
                           INSERT INTO sync_outbox(event_uuid,entity_table,entity_uuid,operation,created_at)
-                          VALUES($uuidExpr,'$table',COALESCE(NEW.sync_uuid,CAST(NEW.$keyExpression AS TEXT)),'UPDATE',datetime('now'));
+                          VALUES($uuidExpr,'$table',COALESCE(NEW.sync_uuid,CAST($newKeyExpression AS TEXT)),'UPDATE',datetime('now'));
                         END
                     """.trimIndent()
                     else -> """
                         CREATE TRIGGER `$trigger` AFTER DELETE ON `$table`
                         BEGIN
                           INSERT INTO sync_outbox(event_uuid,entity_table,entity_uuid,operation,created_at)
-                          VALUES($uuidExpr,'$table',COALESCE(OLD.sync_uuid,CAST(OLD.$keyExpression AS TEXT)),'DELETE',datetime('now'));
+                          VALUES($uuidExpr,'$table',COALESCE(OLD.sync_uuid,CAST($oldKeyExpression AS TEXT)),'DELETE',datetime('now'));
                         END
                     """.trimIndent()
                 }
@@ -271,6 +273,8 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
             }
             listOf("INSERT", "UPDATE", "DELETE").forEach { operation ->
                 val trigger = "trg_sync_${table}_${operation.lowercase(Locale.US)}"
+                val newKeyExpression = if (table == "party_balances") "NEW.party_id || ':' || NEW.currency_code" else "NEW.$keyExpression"
+                val oldKeyExpression = if (table == "party_balances") "OLD.party_id || ':' || OLD.currency_code" else "OLD.$keyExpression"
                 db.execSQL("DROP TRIGGER IF EXISTS `$trigger`")
                 val sql = when (operation) {
                     "INSERT" -> """
@@ -289,7 +293,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                         WHEN NEW.sync_uuid IS OLD.sync_uuid AND COALESCE((SELECT applying FROM sync_apply_state WHERE id=1),0)=0
                         BEGIN
                           INSERT INTO sync_outbox(event_uuid,entity_table,entity_uuid,operation,created_at,payload,organization_uuid,device_uuid)
-                          VALUES($uuidExpr,'$table',COALESCE(NEW.sync_uuid,CAST(NEW.$keyExpression AS TEXT)),'UPDATE',datetime('now'),json_set(json_object($jsonNew),'$._sync_refs',json_object(${refs("NEW")})),
+                          VALUES($uuidExpr,'$table',COALESCE(NEW.sync_uuid,CAST($newKeyExpression AS TEXT)),'UPDATE',datetime('now'),json_set(json_object($jsonNew),'$._sync_refs',json_object(${refs("NEW")})),
                             COALESCE((SELECT organization_uuid FROM organization_profile WHERE id=1),''),
                             COALESCE((SELECT device_uuid FROM sync_installation WHERE id=1),''));
                         END
@@ -299,7 +303,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                         WHEN COALESCE((SELECT applying FROM sync_apply_state WHERE id=1),0)=0
                         BEGIN
                           INSERT INTO sync_outbox(event_uuid,entity_table,entity_uuid,operation,created_at,payload,organization_uuid,device_uuid)
-                          VALUES($uuidExpr,'$table',COALESCE(OLD.sync_uuid,CAST(OLD.$keyExpression AS TEXT)),'DELETE',datetime('now'),json_set(json_object($jsonOld),'$._sync_refs',json_object(${refs("OLD")})),
+                          VALUES($uuidExpr,'$table',COALESCE(OLD.sync_uuid,CAST($oldKeyExpression AS TEXT)),'DELETE',datetime('now'),json_set(json_object($jsonOld),'$._sync_refs',json_object(${refs("OLD")})),
                             COALESCE((SELECT organization_uuid FROM organization_profile WHERE id=1),''),
                             COALESCE((SELECT device_uuid FROM sync_installation WHERE id=1),''));
                         END
@@ -376,7 +380,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                         SET payload=json_set(payload,'$._sync_refs',json_object($legacyRefs))
                         WHERE entity_table='$table' AND operation<>'DELETE'
                           AND status IN ('PENDING','FAILED')
-                          AND json_type(payload,'\$._sync_refs') IS NULL""")
+                          AND json_type(payload,'$._sync_refs') IS NULL""")
                 }
                 val snapshotKey = when (table) {
                     "currencies" -> "code"
