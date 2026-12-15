@@ -278,7 +278,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                         BEGIN
                           UPDATE `$table` SET sync_uuid=$uuidExpr WHERE rowid=NEW.rowid AND (sync_uuid IS NULL OR sync_uuid='');
                           INSERT INTO sync_outbox(event_uuid,entity_table,entity_uuid,operation,created_at,payload,organization_uuid,device_uuid)
-                          SELECT $uuidExpr,'$table',sync_uuid,'INSERT',datetime('now'),json_set(json_object($jsonCurrent),'\$._sync_refs',json_object(${refs("t")})),
+                          SELECT $uuidExpr,'$table',sync_uuid,'INSERT',datetime('now'),json_set(json_object($jsonCurrent),'$._sync_refs',json_object(${refs("t")})),
                             COALESCE((SELECT organization_uuid FROM organization_profile WHERE id=1),''),
                             COALESCE((SELECT device_uuid FROM sync_installation WHERE id=1),'')
                           FROM `$table` t WHERE rowid=NEW.rowid AND COALESCE((SELECT applying FROM sync_apply_state WHERE id=1),0)=0;
@@ -289,7 +289,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                         WHEN NEW.sync_uuid IS OLD.sync_uuid AND COALESCE((SELECT applying FROM sync_apply_state WHERE id=1),0)=0
                         BEGIN
                           INSERT INTO sync_outbox(event_uuid,entity_table,entity_uuid,operation,created_at,payload,organization_uuid,device_uuid)
-                          VALUES($uuidExpr,'$table',COALESCE(NEW.sync_uuid,CAST(NEW.$keyExpression AS TEXT)),'UPDATE',datetime('now'),json_set(json_object($jsonNew),'\$._sync_refs',json_object(${refs("NEW")})),
+                          VALUES($uuidExpr,'$table',COALESCE(NEW.sync_uuid,CAST(NEW.$keyExpression AS TEXT)),'UPDATE',datetime('now'),json_set(json_object($jsonNew),'$._sync_refs',json_object(${refs("NEW")})),
                             COALESCE((SELECT organization_uuid FROM organization_profile WHERE id=1),''),
                             COALESCE((SELECT device_uuid FROM sync_installation WHERE id=1),''));
                         END
@@ -299,7 +299,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                         WHEN COALESCE((SELECT applying FROM sync_apply_state WHERE id=1),0)=0
                         BEGIN
                           INSERT INTO sync_outbox(event_uuid,entity_table,entity_uuid,operation,created_at,payload,organization_uuid,device_uuid)
-                          VALUES($uuidExpr,'$table',COALESCE(OLD.sync_uuid,CAST(OLD.$keyExpression AS TEXT)),'DELETE',datetime('now'),json_set(json_object($jsonOld),'\$._sync_refs',json_object(${refs("OLD")})),
+                          VALUES($uuidExpr,'$table',COALESCE(OLD.sync_uuid,CAST(OLD.$keyExpression AS TEXT)),'DELETE',datetime('now'),json_set(json_object($jsonOld),'$._sync_refs',json_object(${refs("OLD")})),
                             COALESCE((SELECT organization_uuid FROM organization_profile WHERE id=1),''),
                             COALESCE((SELECT device_uuid FROM sync_installation WHERE id=1),''));
                         END
@@ -373,7 +373,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                 }
                 if (legacyRefs.isNotBlank()) {
                     db.execSQL("""UPDATE sync_outbox
-                        SET payload=json_set(payload,'\$._sync_refs',json_object($legacyRefs))
+                        SET payload=json_set(payload,'$._sync_refs',json_object($legacyRefs))
                         WHERE entity_table='$table' AND operation<>'DELETE'
                           AND status IN ('PENDING','FAILED')
                           AND json_type(payload,'\$._sync_refs') IS NULL""")
@@ -396,7 +396,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                     WHERE EXISTS(SELECT 1 FROM sync_outbox o WHERE o.entity_table='$table' AND o.entity_uuid=t.sync_uuid
                       AND o.status IN ('PENDING','FAILED')
                       AND o.id=(SELECT MAX(x.id) FROM sync_outbox x WHERE x.entity_table='$table' AND x.entity_uuid=t.sync_uuid AND x.status IN ('PENDING','FAILED'))
-                      AND json_type(o.payload,'\$.$snapshotKey') IS NULL)""")
+                          AND json_type(o.payload,'$.$snapshotKey') IS NULL)""")
                 db.execSQL("""INSERT INTO sync_outbox(event_uuid,entity_table,entity_uuid,operation,created_at,payload,organization_uuid,device_uuid,base_version)
                     SELECT $eventUuidExpr,'$table',sync_uuid,'INSERT',datetime('now'),$payload,
                     (SELECT organization_uuid FROM organization_profile WHERE id=1),(SELECT device_uuid FROM sync_installation WHERE id=1),0

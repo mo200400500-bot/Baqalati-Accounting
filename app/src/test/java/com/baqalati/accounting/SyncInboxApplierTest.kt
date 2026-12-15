@@ -36,7 +36,8 @@ class SyncInboxApplierTest {
         enqueue(6, partyUuid, "parties", "INSERT", 1, payload("id" to 812, "name" to "عميل", "phone" to "", "type" to "CUSTOMER", "balance" to 42.5), refs())
         enqueue(5, productUuid, "products", "INSERT", 1, payload("id" to 811, "name" to "صنف", "sku" to "SYNC-1", "category" to "عام", "unit" to "حبة", "cost" to 3, "price" to 5, "qty" to 8, "min_qty" to 0, "active" to 1), refs())
 
-        assertEquals("Inbox errors: ${pendingErrors()}", 6, SyncInboxApplier.applyPending(db))
+        val appliedCount = SyncInboxApplier.applyPending(db)
+        assertEquals("Inbox errors: ${pendingErrors()}", 6, appliedCount)
         assertEquals(0, SyncInboxApplier.applyPending(db))
         assertEquals(0, scalar("SELECT COUNT(*) FROM sync_outbox"))
         val localProductId = scalar("SELECT id FROM products WHERE sync_uuid=?", productUuid)
@@ -80,7 +81,8 @@ class SyncInboxApplierTest {
         enqueue(9, productUuid, "products", "DELETE", 2, payload(), refs())
         enqueue(10, partyUuid, "parties", "DELETE", 2, payload(), refs())
 
-        assertEquals("Inbox errors: ${pendingErrors()}", 5, SyncInboxApplier.applyPending(db))
+        val deletedCount = SyncInboxApplier.applyPending(db)
+        assertEquals("Inbox errors: ${pendingErrors()}", 5, deletedCount)
         assertEquals(0, scalar("SELECT COUNT(*) FROM products"))
         assertEquals(0, scalar("SELECT COUNT(*) FROM parties"))
         assertEquals(0, scalar("SELECT COUNT(*) FROM invoices"))
