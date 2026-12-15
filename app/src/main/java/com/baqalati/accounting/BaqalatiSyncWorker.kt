@@ -78,6 +78,7 @@ class BaqalatiSyncWorker(context: Context, params: WorkerParameters) : Worker(co
                 writable.execSQL("UPDATE sync_runtime SET pull_cursor=?,last_sync_at=datetime('now'),last_error='' WHERE id=1", arrayOf(next))
                 writable.setTransactionSuccessful()
             } finally { writable.endTransaction() }
+            SyncInboxApplier.applyPending(writable)
             Result.success()
         } catch (e: Exception) {
             runCatching { db.writableDatabase.execSQL("UPDATE sync_runtime SET last_error=? WHERE id=1", arrayOf(e.message ?: "SYNC_ERROR")) }

@@ -58,6 +58,7 @@ android {
 }
 
 dependencies {
+    implementation(project(":sync-core"))
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.work:work-runtime-ktx:2.10.0")
     implementation("androidx.activity:activity-compose:1.10.1")
@@ -71,7 +72,12 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("androidx.test:core:1.6.1")
+    testImplementation("org.robolectric:robolectric:4.14.1")
 }
+
+android.testOptions.unitTests.isIncludeAndroidResources = true
 
 // Never publish a Release APK signed with the debug certificate.
 tasks.configureEach {

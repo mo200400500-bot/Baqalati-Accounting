@@ -4,11 +4,13 @@ on:
   push:
     branches:
       - development
+      - feature/multi-tenant-foundation
       - 'review/**'
       - 'integration/**'
   pull_request:
     branches:
       - development
+      - feature/multi-tenant-foundation
   workflow_dispatch:
 
 permissions:
@@ -25,7 +27,7 @@ jobs:
           java-version: '17'
       - run: chmod +x ./gradlew
       - uses: gradle/actions/setup-gradle@v4
-      - run: ./gradlew --no-daemon clean assembleDebug
+      - run: ./gradlew --no-daemon :sync-core:test :app:testDebugUnitTest assembleDebug
       - uses: actions/upload-artifact@v4
         with:
           name: Baqalati-review-debug-apk

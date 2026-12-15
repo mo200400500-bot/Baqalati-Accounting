@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "Baqalati"
-include(":app")
+include(":app", ":sync-core")

@@ -9,7 +9,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
-class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.db", null, 12) {
+class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.db", null, 13) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE products(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,sku TEXT NOT NULL DEFAULT '',category TEXT NOT NULL DEFAULT 'عام',unit TEXT NOT NULL DEFAULT 'حبة',cost REAL NOT NULL DEFAULT 0,price REAL NOT NULL DEFAULT 0,qty REAL NOT NULL DEFAULT 0,min_qty REAL NOT NULL DEFAULT 0,active INTEGER NOT NULL DEFAULT 1)")
         db.execSQL("CREATE TABLE product_units(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id INTEGER NOT NULL,unit_name TEXT NOT NULL,factor REAL NOT NULL DEFAULT 1,price REAL NOT NULL DEFAULT 0,barcode TEXT NOT NULL DEFAULT '',FOREIGN KEY(product_id) REFERENCES products(id))")
@@ -132,6 +132,10 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
             installSyncPayloadInfrastructure(db)
         }
         if (oldVersion < 12) installSyncRuntimeInfrastructure(db)
+        if (oldVersion < 13) {
+            installSyncPayloadInfrastructure(db)
+            installSyncRuntimeInfrastructure(db)
+        }
     }
 
     /**
@@ -241,6 +245,30 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
             val jsonCurrent = columns.flatMap { listOf("'${it.replace("'", "''")}'", "`$it`") }.joinToString(",")
             val jsonNew = columns.flatMap { listOf("'${it.replace("'", "''")}'", "NEW.`$it`") }.joinToString(",")
             val jsonOld = columns.flatMap { listOf("'${it.replace("'", "''")}'", "OLD.`$it`") }.joinToString(",")
+            fun refs(alias: String): String {
+                val mappings = when (table) {
+                    "product_units" -> listOf("product_id" to "products")
+                    "invoices" -> listOf("party_id" to "parties", "product_id" to "products")
+                    "invoice_items" -> listOf("invoice_id" to "invoices", "product_id" to "products")
+                    "stock_movements" -> listOf("product_id" to "products")
+                    "cash_entries" -> listOf("party_id" to "parties")
+                    "party_balances" -> listOf("party_id" to "parties")
+                    else -> emptyList()
+                }
+                val result = mappings.flatMap { (column, parent) ->
+                    listOf("'$column'", "(SELECT sync_uuid FROM `$parent` WHERE id=$alias.`$column`)")
+                }.toMutableList()
+                if (table in setOf("stock_movements", "cash_entries", "journal_entries")) {
+                    val sourceUuid = when (table) {
+                        "stock_movements" -> "CASE WHEN $alias.source IN ('SALE','PURCHASE') THEN (SELECT sync_uuid FROM invoices WHERE id=$alias.source_id) WHEN $alias.source IN ('OPENING','ADJUSTMENT') THEN (SELECT sync_uuid FROM products WHERE id=$alias.source_id) END"
+                        "cash_entries" -> "CASE WHEN $alias.source IN ('SALE','PURCHASE') THEN (SELECT sync_uuid FROM invoices WHERE id=$alias.source_id) WHEN $alias.source='SETTLEMENT' THEN (SELECT sync_uuid FROM parties WHERE id=$alias.source_id) WHEN $alias.source='EXPENSE' THEN (SELECT sync_uuid FROM expenses WHERE id=$alias.source_id) END"
+                        else -> "CASE WHEN $alias.source IN ('INVOICE_SALE','INVOICE_PURCHASE') THEN (SELECT sync_uuid FROM invoices WHERE id=$alias.source_id) WHEN $alias.source='EXPENSE' THEN (SELECT sync_uuid FROM expenses WHERE id=$alias.source_id) WHEN $alias.source='CASH_MANUAL' THEN (SELECT sync_uuid FROM cash_entries WHERE id=$alias.source_id) WHEN $alias.source='MANUAL_VOUCHER' THEN (SELECT sync_uuid FROM journal_vouchers WHERE id=$alias.source_id) WHEN $alias.source IN ('OPENING_STOCK','PRODUCT_ADJUSTMENT') THEN (SELECT sync_uuid FROM products WHERE id=$alias.source_id) END"
+                    }
+                    result += "'source_id'"
+                    result += "CASE WHEN COALESCE($alias.source_id,0)=0 THEN NULL ELSE $sourceUuid END"
+                }
+                return result.joinToString(",")
+            }
             listOf("INSERT", "UPDATE", "DELETE").forEach { operation ->
                 val trigger = "trg_sync_${table}_${operation.lowercase(Locale.US)}"
                 db.execSQL("DROP TRIGGER IF EXISTS `$trigger`")
@@ -250,27 +278,28 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                         BEGIN
                           UPDATE `$table` SET sync_uuid=$uuidExpr WHERE rowid=NEW.rowid AND (sync_uuid IS NULL OR sync_uuid='');
                           INSERT INTO sync_outbox(event_uuid,entity_table,entity_uuid,operation,created_at,payload,organization_uuid,device_uuid)
-                          SELECT $uuidExpr,'$table',sync_uuid,'INSERT',datetime('now'),json_object($jsonCurrent),
+                          SELECT $uuidExpr,'$table',sync_uuid,'INSERT',datetime('now'),json_set(json_object($jsonCurrent),'\$._sync_refs',json_object(${refs("t")})),
                             COALESCE((SELECT organization_uuid FROM organization_profile WHERE id=1),''),
                             COALESCE((SELECT device_uuid FROM sync_installation WHERE id=1),'')
-                          FROM `$table` WHERE rowid=NEW.rowid;
+                          FROM `$table` t WHERE rowid=NEW.rowid AND COALESCE((SELECT applying FROM sync_apply_state WHERE id=1),0)=0;
                         END
                     """.trimIndent()
                     "UPDATE" -> """
                         CREATE TRIGGER `$trigger` AFTER UPDATE ON `$table`
-                        WHEN NEW.sync_uuid IS OLD.sync_uuid
+                        WHEN NEW.sync_uuid IS OLD.sync_uuid AND COALESCE((SELECT applying FROM sync_apply_state WHERE id=1),0)=0
                         BEGIN
                           INSERT INTO sync_outbox(event_uuid,entity_table,entity_uuid,operation,created_at,payload,organization_uuid,device_uuid)
-                          VALUES($uuidExpr,'$table',COALESCE(NEW.sync_uuid,CAST(NEW.$keyExpression AS TEXT)),'UPDATE',datetime('now'),json_object($jsonNew),
+                          VALUES($uuidExpr,'$table',COALESCE(NEW.sync_uuid,CAST(NEW.$keyExpression AS TEXT)),'UPDATE',datetime('now'),json_set(json_object($jsonNew),'\$._sync_refs',json_object(${refs("NEW")})),
                             COALESCE((SELECT organization_uuid FROM organization_profile WHERE id=1),''),
                             COALESCE((SELECT device_uuid FROM sync_installation WHERE id=1),''));
                         END
                     """.trimIndent()
                     else -> """
                         CREATE TRIGGER `$trigger` AFTER DELETE ON `$table`
+                        WHEN COALESCE((SELECT applying FROM sync_apply_state WHERE id=1),0)=0
                         BEGIN
                           INSERT INTO sync_outbox(event_uuid,entity_table,entity_uuid,operation,created_at,payload,organization_uuid,device_uuid)
-                          VALUES($uuidExpr,'$table',COALESCE(OLD.sync_uuid,CAST(OLD.$keyExpression AS TEXT)),'DELETE',datetime('now'),json_object($jsonOld),
+                          VALUES($uuidExpr,'$table',COALESCE(OLD.sync_uuid,CAST(OLD.$keyExpression AS TEXT)),'DELETE',datetime('now'),json_set(json_object($jsonOld),'\$._sync_refs',json_object(${refs("OLD")})),
                             COALESCE((SELECT organization_uuid FROM organization_profile WHERE id=1),''),
                             COALESCE((SELECT device_uuid FROM sync_installation WHERE id=1),''));
                         END
@@ -290,6 +319,8 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         }
         if ("base_version" !in cols) db.execSQL("ALTER TABLE sync_outbox ADD COLUMN base_version INTEGER NOT NULL DEFAULT 0")
         db.execSQL("CREATE TABLE IF NOT EXISTS sync_entity_versions(entity_table TEXT NOT NULL,entity_uuid TEXT NOT NULL,version INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(entity_table,entity_uuid))")
+        db.execSQL("CREATE TABLE IF NOT EXISTS sync_apply_state(id INTEGER PRIMARY KEY CHECK(id=1),applying INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("INSERT OR IGNORE INTO sync_apply_state(id,applying) VALUES(1,0)")
         db.execSQL("CREATE TABLE IF NOT EXISTS sync_inbox(remote_id INTEGER PRIMARY KEY,event_uuid TEXT NOT NULL UNIQUE,payload TEXT NOT NULL,received_at TEXT NOT NULL,applied INTEGER NOT NULL DEFAULT 0,apply_error TEXT NOT NULL DEFAULT '')")
         db.execSQL("CREATE TABLE IF NOT EXISTS sync_runtime(id INTEGER PRIMARY KEY CHECK(id=1),pull_cursor INTEGER NOT NULL DEFAULT 0,last_sync_at TEXT NOT NULL DEFAULT '',last_error TEXT NOT NULL DEFAULT '')")
         db.execSQL("INSERT OR IGNORE INTO sync_runtime(id,pull_cursor) VALUES(1,0)")
@@ -301,12 +332,16 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         fun count(sql: String) = d.rawQuery(sql, null).use { if (it.moveToFirst()) it.getInt(0) else 0 }
         val pending = count("SELECT COUNT(*) FROM sync_outbox WHERE status IN ('PENDING','FAILED')")
         val received = count("SELECT COUNT(*) FROM sync_inbox WHERE applied=0")
+        val blocked = count("SELECT COUNT(*) FROM sync_inbox WHERE applied=0 AND apply_error<>''")
+        val blockedReason = d.rawQuery("SELECT apply_error FROM sync_inbox WHERE applied=0 AND apply_error<>'' ORDER BY remote_id LIMIT 1", null).use { if (it.moveToFirst()) it.getString(0) else "" }
         val cursor = d.rawQuery("SELECT pull_cursor FROM sync_runtime WHERE id=1", null).use { if (it.moveToFirst()) it.getLong(0) else 0L }
-        return "بانتظار الرفع: $pending — أحداث مستلمة تنتظر الربط المحلي: $received — مؤشر السحابة: $cursor"
+        val reason = if (blockedReason.isBlank()) "" else " — سبب التوقف: $blockedReason"
+        return "بانتظار الرفع: $pending — أحداث مستلمة: $received (منها $blocked متوقفة بسبب علاقة أو تعارض)$reason — مؤشر السحابة: $cursor"
     }
 
     fun seedInitialSyncOutbox() {
         val db = writableDatabase
+        val eventUuidExpr = "lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))),2) || '-' || substr('89ab',(random() & 3) + 1,1) || substr(lower(hex(randomblob(2))),2) || '-' || lower(hex(randomblob(6)))"
         db.beginTransaction()
         try {
             val tables = listOf("products","product_units","parties","invoices","invoice_items","stock_movements","cash_entries","journal_entries","journal_vouchers","expenses","currencies","cash_accounts","party_balances","annual_closings","annual_opening_balances")
@@ -315,8 +350,55 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                 db.rawQuery("PRAGMA table_info(`$table`)", null).use { c -> while (c.moveToNext()) columns += c.getString(c.getColumnIndexOrThrow("name")) }
                 if (columns.isEmpty() || "sync_uuid" !in columns) continue
                 val json = columns.flatMap { listOf("'${it.replace("'", "''")}'", "`$it`") }.joinToString(",")
+                val refs = when (table) {
+                    "product_units" -> "'product_id',(SELECT sync_uuid FROM products WHERE id=t.product_id)"
+                    "invoices" -> "'party_id',(SELECT sync_uuid FROM parties WHERE id=t.party_id),'product_id',(SELECT sync_uuid FROM products WHERE id=t.product_id)"
+                    "invoice_items" -> "'invoice_id',(SELECT sync_uuid FROM invoices WHERE id=t.invoice_id),'product_id',(SELECT sync_uuid FROM products WHERE id=t.product_id)"
+                    "stock_movements" -> "'product_id',(SELECT sync_uuid FROM products WHERE id=t.product_id),'source_id',CASE WHEN t.source_id=0 THEN NULL WHEN t.source IN ('SALE','PURCHASE') THEN (SELECT sync_uuid FROM invoices WHERE id=t.source_id) WHEN t.source IN ('OPENING','ADJUSTMENT') THEN (SELECT sync_uuid FROM products WHERE id=t.source_id) END"
+                    "cash_entries" -> "'party_id',(SELECT sync_uuid FROM parties WHERE id=t.party_id),'source_id',CASE WHEN t.source_id=0 THEN NULL WHEN t.source IN ('SALE','PURCHASE') THEN (SELECT sync_uuid FROM invoices WHERE id=t.source_id) WHEN t.source='SETTLEMENT' THEN (SELECT sync_uuid FROM parties WHERE id=t.source_id) WHEN t.source='EXPENSE' THEN (SELECT sync_uuid FROM expenses WHERE id=t.source_id) END"
+                    "journal_entries" -> "'source_id',CASE WHEN t.source_id=0 THEN NULL WHEN t.source IN ('INVOICE_SALE','INVOICE_PURCHASE') THEN (SELECT sync_uuid FROM invoices WHERE id=t.source_id) WHEN t.source='EXPENSE' THEN (SELECT sync_uuid FROM expenses WHERE id=t.source_id) WHEN t.source='CASH_MANUAL' THEN (SELECT sync_uuid FROM cash_entries WHERE id=t.source_id) WHEN t.source='MANUAL_VOUCHER' THEN (SELECT sync_uuid FROM journal_vouchers WHERE id=t.source_id) WHEN t.source IN ('OPENING_STOCK','PRODUCT_ADJUSTMENT') THEN (SELECT sync_uuid FROM products WHERE id=t.source_id) END"
+                    "party_balances" -> "'party_id',(SELECT sync_uuid FROM parties WHERE id=t.party_id)"
+                    else -> ""
+                }
+                val payload = "json_set(json_object($json),'\$._sync_refs',json_object($refs))"
+                val legacyRefs = when (table) {
+                    "product_units" -> "'product_id',(SELECT sync_uuid FROM products WHERE id=CAST(json_extract(sync_outbox.payload,'\$.product_id') AS INTEGER))"
+                    "invoices" -> "'party_id',(SELECT sync_uuid FROM parties WHERE id=CAST(json_extract(sync_outbox.payload,'\$.party_id') AS INTEGER)),'product_id',(SELECT sync_uuid FROM products WHERE id=CAST(json_extract(sync_outbox.payload,'\$.product_id') AS INTEGER))"
+                    "invoice_items" -> "'invoice_id',(SELECT sync_uuid FROM invoices WHERE id=CAST(json_extract(sync_outbox.payload,'\$.invoice_id') AS INTEGER)),'product_id',(SELECT sync_uuid FROM products WHERE id=CAST(json_extract(sync_outbox.payload,'\$.product_id') AS INTEGER))"
+                    "stock_movements" -> "'product_id',(SELECT sync_uuid FROM products WHERE id=CAST(json_extract(sync_outbox.payload,'\$.product_id') AS INTEGER)),'source_id',CASE WHEN json_extract(sync_outbox.payload,'\$.source') IN ('SALE','PURCHASE') THEN (SELECT sync_uuid FROM invoices WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) WHEN json_extract(sync_outbox.payload,'\$.source') IN ('OPENING','ADJUSTMENT') THEN (SELECT sync_uuid FROM products WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) END"
+                    "cash_entries" -> "'party_id',(SELECT sync_uuid FROM parties WHERE id=CAST(json_extract(sync_outbox.payload,'\$.party_id') AS INTEGER)),'source_id',CASE WHEN json_extract(sync_outbox.payload,'\$.source') IN ('SALE','PURCHASE') THEN (SELECT sync_uuid FROM invoices WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) WHEN json_extract(sync_outbox.payload,'\$.source')='SETTLEMENT' THEN (SELECT sync_uuid FROM parties WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) WHEN json_extract(sync_outbox.payload,'\$.source')='EXPENSE' THEN (SELECT sync_uuid FROM expenses WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) END"
+                    "journal_entries" -> "'source_id',CASE WHEN json_extract(sync_outbox.payload,'\$.source') IN ('INVOICE_SALE','INVOICE_PURCHASE') THEN (SELECT sync_uuid FROM invoices WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) WHEN json_extract(sync_outbox.payload,'\$.source')='EXPENSE' THEN (SELECT sync_uuid FROM expenses WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) WHEN json_extract(sync_outbox.payload,'\$.source')='CASH_MANUAL' THEN (SELECT sync_uuid FROM cash_entries WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) WHEN json_extract(sync_outbox.payload,'\$.source')='MANUAL_VOUCHER' THEN (SELECT sync_uuid FROM journal_vouchers WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) WHEN json_extract(sync_outbox.payload,'\$.source') IN ('OPENING_STOCK','PRODUCT_ADJUSTMENT') THEN (SELECT sync_uuid FROM products WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) END"
+                    "party_balances" -> "'party_id',(SELECT sync_uuid FROM parties WHERE id=CAST(json_extract(sync_outbox.payload,'\$.party_id') AS INTEGER))"
+                    else -> ""
+                }
+                if (legacyRefs.isNotBlank()) {
+                    db.execSQL("""UPDATE sync_outbox
+                        SET payload=json_set(payload,'\$._sync_refs',json_object($legacyRefs))
+                        WHERE entity_table='$table' AND operation<>'DELETE'
+                          AND status IN ('PENDING','FAILED')
+                          AND json_type(payload,'\$._sync_refs') IS NULL""")
+                }
+                val snapshotKey = when (table) {
+                    "currencies" -> "code"
+                    "cash_accounts" -> "currency_code"
+                    "party_balances" -> "party_id"
+                    "annual_closings" -> "fiscal_year"
+                    else -> "id"
+                }
                 db.execSQL("""INSERT INTO sync_outbox(event_uuid,entity_table,entity_uuid,operation,created_at,payload,organization_uuid,device_uuid,base_version)
-                    SELECT lower(hex(randomblob(16))),'$table',sync_uuid,'INSERT',datetime('now'),json_object($json),
+                    SELECT $eventUuidExpr,'$table',t.sync_uuid,
+                      CASE WHEN COALESCE((SELECT version FROM sync_entity_versions v WHERE v.entity_table='$table' AND v.entity_uuid=t.sync_uuid),0)=0 THEN 'INSERT' ELSE 'UPDATE' END,
+                      datetime('now'),$payload,
+                      (SELECT organization_uuid FROM organization_profile WHERE id=1),
+                      (SELECT device_uuid FROM sync_installation WHERE id=1),
+                      COALESCE((SELECT version FROM sync_entity_versions v WHERE v.entity_table='$table' AND v.entity_uuid=t.sync_uuid),0)
+                    FROM `$table` t
+                    WHERE EXISTS(SELECT 1 FROM sync_outbox o WHERE o.entity_table='$table' AND o.entity_uuid=t.sync_uuid
+                      AND o.status IN ('PENDING','FAILED')
+                      AND o.id=(SELECT MAX(x.id) FROM sync_outbox x WHERE x.entity_table='$table' AND x.entity_uuid=t.sync_uuid AND x.status IN ('PENDING','FAILED'))
+                      AND json_type(o.payload,'\$.$snapshotKey') IS NULL)""")
+                db.execSQL("""INSERT INTO sync_outbox(event_uuid,entity_table,entity_uuid,operation,created_at,payload,organization_uuid,device_uuid,base_version)
+                    SELECT $eventUuidExpr,'$table',sync_uuid,'INSERT',datetime('now'),$payload,
                     (SELECT organization_uuid FROM organization_profile WHERE id=1),(SELECT device_uuid FROM sync_installation WHERE id=1),0
                     FROM `$table` t WHERE NOT EXISTS(SELECT 1 FROM sync_outbox o WHERE o.entity_table='$table' AND o.entity_uuid=t.sync_uuid)""")
             }

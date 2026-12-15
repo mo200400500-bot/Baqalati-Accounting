@@ -1,0 +1,174 @@
+package com.baqalati.accounting
+
+import android.content.ContentValues
+import android.database.sqlite.SQLiteDatabase
+import org.json.JSONObject
+import com.baqalati.sync.SyncEntityPolicy
+
+/** Applies one remote event atomically. Unknown schemas/relations stay durable in the inbox. */
+internal object SyncInboxApplier {
+    private val primaryKeys = mapOf(
+        "products" to "id", "product_units" to "id", "parties" to "id", "invoices" to "id",
+        "invoice_items" to "id", "stock_movements" to "id", "cash_entries" to "id",
+        "journal_entries" to "id", "journal_vouchers" to "id", "expenses" to "id",
+        "currencies" to "code", "cash_accounts" to "currency_code", "party_balances" to "__composite__",
+        "annual_closings" to "fiscal_year", "annual_opening_balances" to "id"
+    )
+
+    // The payload must carry UUID references; a source device's integer IDs are never portable.
+    fun applyPending(db: SQLiteDatabase, limit: Int = 200): Int {
+        var applied = 0
+        val pending = mutableListOf<InboxEvent>()
+        db.rawQuery("SELECT remote_id,event_uuid,payload FROM sync_inbox WHERE applied=0 ORDER BY remote_id LIMIT ?", arrayOf(limit.toString())).use { c ->
+            while (c.moveToNext()) pending += InboxEvent(c.getLong(0), c.getString(1), c.getString(2))
+        }
+        pending.sortWith(compareBy<InboxEvent> {
+            runCatching {
+                val event = JSONObject(it.payload)
+                SyncEntityPolicy.eventPriority(event.optString("operation"), event.optString("entity_table"))
+            }.getOrDefault(Int.MAX_VALUE)
+        }.thenBy { it.remoteId })
+        for (inboxEvent in pending) {
+            val remoteId = inboxEvent.remoteId
+            var failedReason: String? = null
+            db.beginTransaction()
+            try {
+                val event = JSONObject(inboxEvent.payload)
+                val uuid = event.optString("entity_uuid")
+                val table = event.optString("entity_table")
+                val operation = event.optString("operation").uppercase()
+                val version = event.optLong("entity_version", -1)
+                require(event.optString("event_uuid") == inboxEvent.eventUuid) { "EVENT_UUID_MISMATCH" }
+                require(uuid.isNotBlank() && version > 0) { "INVALID_EVENT_ENVELOPE" }
+                require(table in primaryKeys) { "UNSUPPORTED_ENTITY:$table" }
+                require(operation in setOf("INSERT", "UPDATE", "DELETE")) { "UNSUPPORTED_OPERATION:$operation" }
+
+                val currentVersion = db.rawQuery("SELECT version FROM sync_entity_versions WHERE entity_table=? AND entity_uuid=?", arrayOf(table, uuid)).use {
+                    if (it.moveToFirst()) it.getLong(0) else 0L
+                }
+                val versionDecision = SyncEntityPolicy.versionDecision(currentVersion, version)
+                val hasLocalPendingWrite = db.rawQuery("SELECT 1 FROM sync_outbox WHERE entity_table=? AND entity_uuid=? AND status IN ('PENDING','FAILED') LIMIT 1", arrayOf(table, uuid)).use { it.moveToFirst() }
+                when {
+                    versionDecision == SyncEntityPolicy.VersionDecision.IGNORE_STALE -> {
+                        markApplied(db, remoteId, "") // duplicate or stale event; never overwrite newer local state
+                    }
+                    hasLocalPendingWrite -> throw IllegalStateException("LOCAL_UNSYNCED_CHANGE")
+                    operation == "DELETE" -> {
+                        require(versionDecision == SyncEntityPolicy.VersionDecision.APPLY) { "VERSION_GAP:expected=${currentVersion + 1}:received=$version" }
+                        db.execSQL("UPDATE sync_apply_state SET applying=1 WHERE id=1")
+                        db.delete(table, "sync_uuid=?", arrayOf(uuid)) // FK failures keep event pending
+                        saveVersion(db, table, uuid, version)
+                        markApplied(db, remoteId, "")
+                    }
+                    else -> {
+                        require(versionDecision == SyncEntityPolicy.VersionDecision.APPLY) { "VERSION_GAP:expected=${currentVersion + 1}:received=$version" }
+                        val payload = event.optJSONObject("payload") ?: throw IllegalArgumentException("MISSING_PAYLOAD")
+                        val row = ContentValues()
+                        val cols = tableColumns(db, table)
+                        val key = primaryKeys.getValue(table)
+                        for (column in cols) {
+                            if ((column == key && key == "id") || column == "sync_uuid") continue
+                            if (column == "id" && key != "id") continue
+                            if (payload.has(column) && !payload.isNull(column)) putJsonValue(row, column, payload.get(column))
+                        }
+                        row.put("sync_uuid", uuid)
+
+                        val requiredRefs = SyncEntityPolicy.relationships[table].orEmpty().filterKeys { it != "source_id" }
+                        val refs = payload.optJSONObject("_sync_refs") ?: JSONObject()
+                        val hasSourceLink = table in setOf("stock_movements", "cash_entries", "journal_entries") && payload.optLong("source_id", 0) != 0L
+                        require((requiredRefs.isEmpty() && !hasSourceLink) || payload.has("_sync_refs")) { "MISSING_RELATION_MAP:$table" }
+                        for ((column, parentTable) in requiredRefs) {
+                            val remoteParent = if (refs.has(column) && !refs.isNull(column)) refs.optString(column) else null
+                            val sourceHasRef = payload.has(column) && !payload.isNull(column)
+                            if (!sourceHasRef) {
+                                row.putNull(column)
+                                continue
+                            }
+                            require(!remoteParent.isNullOrBlank()) { "MISSING_RELATION_UUID:$table.$column" }
+                            val localId = db.rawQuery("SELECT id FROM `$parentTable` WHERE sync_uuid=?", arrayOf(remoteParent)).use {
+                                if (it.moveToFirst()) it.getLong(0) else null
+                            }
+                            require(localId != null) { "WAITING_FOR_PARENT:$parentTable:$remoteParent" }
+                            row.put(column, localId)
+                        }
+
+                        if (table in setOf("stock_movements", "cash_entries", "journal_entries") && payload.optLong("source_id", 0) != 0L) {
+                            require(payload.has("_sync_refs") && refs.has("source_id") && !refs.isNull("source_id")) { "MISSING_SOURCE_UUID:$table" }
+                            val parentTable = SyncEntityPolicy.sourceParent(table, payload.optString("source"))
+                                ?: throw IllegalArgumentException("UNSUPPORTED_SOURCE_LINK:${payload.optString("source")}")
+                            val sourceUuid = refs.optString("source_id")
+                            val localId = db.rawQuery("SELECT id FROM `$parentTable` WHERE sync_uuid=?", arrayOf(sourceUuid)).use {
+                                if (it.moveToFirst()) it.getLong(0) else null
+                            }
+                            require(localId != null) { "WAITING_FOR_SOURCE:$parentTable:$sourceUuid" }
+                            row.put("source_id", localId)
+                        }
+
+                        if (table == "annual_opening_balances" && payload.optLong("account_id", 0) != 0L) {
+                            throw IllegalArgumentException("UNSAFE_POLYMORPHIC_ACCOUNT_REFERENCE")
+                        }
+
+                        for ((column, _) in requiredRefs) {
+                            if (payload.has(column) && !payload.isNull(column)) {
+                                require(refs.has(column) && !refs.isNull(column)) { "MISSING_RELATION_UUID:$table.$column" }
+                            }
+                        }
+                        db.execSQL("UPDATE sync_apply_state SET applying=1 WHERE id=1")
+                        val existing = db.rawQuery("SELECT 1 FROM `$table` WHERE sync_uuid=?", arrayOf(uuid)).use { it.moveToFirst() }
+                        if (existing) {
+                            val count = db.update(table, row, "sync_uuid=?", arrayOf(uuid))
+                            check(count == 1) { "ENTITY_UPDATE_MISSED:$table:$uuid" }
+                        } else {
+                            // Reject collision on a natural key; do not merge unrelated local rows.
+                            val naturalCollision = payload.optString(key).takeIf { it.isNotBlank() }
+                            if (naturalCollision != null && key != "id") {
+                                val collision = db.rawQuery("SELECT 1 FROM `$table` WHERE `$key`=? AND sync_uuid<>?", arrayOf(naturalCollision, uuid)).use { it.moveToFirst() }
+                                require(!collision) { "NATURAL_KEY_CONFLICT:$table.$key" }
+                            }
+                            check(db.insertOrThrow(table, null, row) != -1L) { "ENTITY_INSERT_FAILED:$table" }
+                        }
+                        saveVersion(db, table, uuid, version)
+                        markApplied(db, remoteId, "")
+                    }
+                }
+                db.execSQL("UPDATE sync_apply_state SET applying=0 WHERE id=1")
+                db.setTransactionSuccessful()
+                applied++
+            } catch (e: Exception) {
+                // Persist a human-readable reason separately; the failed event itself is untouched.
+                failedReason = (e.message ?: e.javaClass.simpleName).take(500)
+            } finally {
+                db.endTransaction()
+            }
+            if (failedReason != null) runCatching {
+                db.execSQL("UPDATE sync_inbox SET apply_error=? WHERE remote_id=? AND applied=0", arrayOf(failedReason, remoteId))
+            }
+        }
+        return applied
+    }
+
+    private fun tableColumns(db: SQLiteDatabase, table: String): Set<String> = buildSet {
+        db.rawQuery("PRAGMA table_info(`$table`)", null).use { c -> while (c.moveToNext()) add(c.getString(c.getColumnIndexOrThrow("name"))) }
+    }
+
+    private fun putJsonValue(values: ContentValues, key: String, value: Any) {
+        when (value) {
+            is String -> values.put(key, value)
+            is Int -> values.put(key, value)
+            is Long -> values.put(key, value)
+            is Double -> values.put(key, value)
+            is Boolean -> values.put(key, if (value) 1 else 0)
+            else -> values.put(key, value.toString())
+        }
+    }
+
+    private fun saveVersion(db: SQLiteDatabase, table: String, uuid: String, version: Long) {
+        db.execSQL("INSERT INTO sync_entity_versions(entity_table,entity_uuid,version) VALUES(?,?,?) ON CONFLICT(entity_table,entity_uuid) DO UPDATE SET version=excluded.version", arrayOf(table, uuid, version))
+    }
+
+    private fun markApplied(db: SQLiteDatabase, remoteId: Long, error: String) {
+        db.execSQL("UPDATE sync_inbox SET applied=1,apply_error=? WHERE remote_id=?", arrayOf(error, remoteId))
+    }
+
+    private data class InboxEvent(val remoteId: Long, val eventUuid: String, val payload: String)
+}
