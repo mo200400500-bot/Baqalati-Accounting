@@ -349,6 +349,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         ensureAppVisible(this)
         val db = BaqalatiDatabase(this)
+        if (BaqalatiCloud.session(this) != null && db.organizationUuid().isNotBlank()) {
+            BaqalatiSyncWorker.schedule(this)
+            BaqalatiSyncWorker.runNow(this)
+        }
         setContent {
             val windowSizeClass = calculateWindowSizeClass(this)
             val isWideScreen = windowSizeClass.widthSizeClass >= WindowWidthSizeClass.Medium

@@ -2,6 +2,11 @@ package com.baqalati.sync
 
 /** Portable identity and relationship rules shared by JVM tests and Android inbox application. */
 object SyncEntityPolicy {
+    fun isSameOrganization(localOrganization: String?, accountOrganization: String?): Boolean =
+        !localOrganization.isNullOrBlank() &&
+            !accountOrganization.isNullOrBlank() &&
+            localOrganization.equals(accountOrganization, ignoreCase = true)
+
     val relationships: Map<String, Map<String, String>> = mapOf(
         "product_units" to mapOf("product_id" to "products"),
         "invoices" to mapOf("party_id" to "parties", "product_id" to "products"),
@@ -10,6 +15,17 @@ object SyncEntityPolicy {
         "cash_entries" to mapOf("party_id" to "parties"),
         "party_balances" to mapOf("party_id" to "parties")
     )
+
+    /** CASH has no polymorphic account id; inventory and party balances use distinct tables. */
+    fun openingBalanceAccountParent(accountType: String): String? = when (accountType.uppercase()) {
+        "INVENTORY" -> "products"
+        "CUSTOMER", "SUPPLIER" -> "parties"
+        "CASH" -> null
+        else -> null
+    }
+
+    fun isSupportedOpeningBalanceAccountType(accountType: String): Boolean =
+        accountType.uppercase() in setOf("CASH", "INVENTORY", "CUSTOMER", "SUPPLIER")
 
     val insertOrder = listOf(
         "currencies", "products", "parties", "journal_vouchers", "expenses", "invoices",

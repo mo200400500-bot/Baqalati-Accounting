@@ -83,6 +83,24 @@ Deno.serve(async (req) => {
     }
 
     const role = body.role == null ? null : String(body.role).toUpperCase();
+    if (action === "CHANGE_PERMISSIONS") {
+      const permissions = body.permissions;
+      if (!permissions || typeof permissions !== "object" || Array.isArray(permissions)) {
+        return json({ error: "INVALID_PERMISSIONS_OBJECT" }, 400);
+      }
+      const { data, error } = await admin.rpc("manage_organization_member_permissions", {
+        p_actor_user_id: authData.user.id,
+        p_target_user_id: targetUserId,
+        p_permissions: permissions,
+      });
+      if (error) {
+        const message = String(error.message ?? "PERMISSIONS_UPDATE_FAILED");
+        const status = /OWNER_PERMISSION_REQUIRED|FORBIDDEN|OWNER_CANNOT_BE_MANAGED/.test(message) ? 403 : 400;
+        return json({ error: message }, status);
+      }
+      return json({ member: data });
+    }
+
     const { data, error } = await admin.rpc("manage_organization_member", {
       p_actor_user_id: authData.user.id,
       p_target_user_id: targetUserId,

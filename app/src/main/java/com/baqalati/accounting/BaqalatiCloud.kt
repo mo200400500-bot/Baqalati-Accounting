@@ -20,8 +20,17 @@ internal object BaqalatiCloud {
     private const val PREFS = "baqalati_cloud_secure"
     private const val TOKEN = "session_blob"
     private const val KEY_ALIAS = "baqalati_cloud_session_v1"
+    private val SESSION_LOCK = Any()
 
     data class Session(val accessToken: String, val refreshToken: String, val userId: String, val username: String)
+    data class CloudEmployee(
+        val userId: String,
+        val username: String,
+        val displayName: String,
+        val role: String,
+        val active: Boolean,
+        val permissions: JSONObject
+    )
 
     fun session(context: Context): Session? = runCatching {
         val blob = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(TOKEN, null) ?: return null
@@ -30,14 +39,46 @@ internal object BaqalatiCloud {
         Session(j.getString("access_token"), j.getString("refresh_token"), j.getString("user_id"), j.getString("username"))
     }.getOrNull()
 
+    /** Refreshes expiring credentials before background sync while keeping tokens encrypted at rest. */
+    fun activeSession(context: Context): Session? = synchronized(SESSION_LOCK) {
+        val current = session(context) ?: return@synchronized null
+        if (tokenExpiresAt(current.accessToken) > System.currentTimeMillis() / 1000 + 90) return@synchronized current
+        val response = request(
+            "POST",
+            "/auth/v1/token?grant_type=refresh_token",
+            JSONObject().put("refresh_token", current.refreshToken),
+            null
+        )
+        val userId = response.optJSONObject("user")?.optString("id")
+            ?.takeIf { it.isNotBlank() } ?: current.userId
+        val renewed = Session(
+            response.getString("access_token"),
+            response.optString("refresh_token").ifBlank { current.refreshToken },
+            userId,
+            current.username
+        )
+        saveSession(context, renewed)
+        renewed
+    }
+
+    private fun tokenExpiresAt(accessToken: String): Long = runCatching {
+        val payload = accessToken.split('.').getOrNull(1) ?: return 0L
+        val decoded = Base64.decode(payload, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        JSONObject(String(decoded, Charsets.UTF_8)).optLong("exp", 0L)
+    }.getOrDefault(0L)
+
     fun saveSession(context: Context, session: Session) {
         val j = JSONObject().put("access_token", session.accessToken).put("refresh_token", session.refreshToken)
             .put("user_id", session.userId).put("username", session.username)
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(TOKEN, encrypt(j.toString())).apply()
+        synchronized(SESSION_LOCK) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(TOKEN, encrypt(j.toString())).apply()
+        }
     }
 
     fun clearSession(context: Context) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(TOKEN).apply()
+        synchronized(SESSION_LOCK) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(TOKEN).apply()
+        }
     }
 
     fun signIn(context: Context, username: String, password: String): Session {
@@ -76,6 +117,45 @@ internal object BaqalatiCloud {
         request("POST", "/rest/v1/rpc/register_device",
             JSONObject().put("p_device_uuid", deviceUuid).put("p_device_name", deviceName),
             session.accessToken, true)
+    }
+
+    fun employees(session: Session): List<CloudEmployee> {
+        val response = request("POST", "/functions/v1/manage-employee", JSONObject().put("action", "LIST"), session.accessToken)
+        val rows = response.optJSONArray("employees") ?: JSONArray()
+        return buildList {
+            for (index in 0 until rows.length()) {
+                val row = rows.getJSONObject(index)
+                val profile = row.optJSONObject("profile")
+                add(CloudEmployee(
+                    userId = row.optString("user_id"),
+                    username = profile?.optString("username").orEmpty(),
+                    displayName = profile?.optString("display_name").orEmpty(),
+                    role = row.optString("role"),
+                    active = row.optBoolean("active"),
+                    permissions = row.optJSONObject("permissions") ?: JSONObject()
+                ))
+            }
+        }
+    }
+
+    fun createEmployee(session: Session, username: String, displayName: String, password: String, role: String) {
+        request("POST", "/functions/v1/create-employee",
+            JSONObject().put("username", username.trim().lowercase())
+                .put("display_name", displayName.trim())
+                .put("password", password)
+                .put("role", role), session.accessToken)
+    }
+
+    fun manageEmployee(session: Session, userId: String, action: String, role: String? = null) {
+        val body = JSONObject().put("user_id", userId).put("action", action)
+        if (role != null) body.put("role", role)
+        request("POST", "/functions/v1/manage-employee", body, session.accessToken)
+    }
+
+    fun updateEmployeePermissions(session: Session, userId: String, permissions: JSONObject) {
+        request("POST", "/functions/v1/manage-employee",
+            JSONObject().put("user_id", userId).put("action", "CHANGE_PERMISSIONS").put("permissions", permissions),
+            session.accessToken)
     }
 
     fun pushSyncEvents(session: Session, events: JSONArray): JSONObject = requestRaw("POST", "/rest/v1/rpc/push_sync_events", events, session.accessToken)

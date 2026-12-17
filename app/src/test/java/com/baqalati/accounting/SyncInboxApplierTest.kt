@@ -120,7 +120,7 @@ class SyncInboxApplierTest {
         assertEquals("LOCAL_UNSYNCED_CHANGE", text("SELECT apply_error FROM sync_inbox WHERE remote_id=1"))
     }
 
-    @Test fun naturalPrimaryKeysArePreservedAndUnsafePolymorphicRowsAreDeferred() {
+    @Test fun naturalPrimaryKeysArePreservedAndUnsupportedOpeningBalanceTypesAreDeferred() {
         enqueue(1, "00000000-0000-4000-8000-000000000011", "currencies", "INSERT", 1,
             payload("code" to "TST", "name" to "Test", "rate_to_yer" to 12.0, "active" to 1), refs())
         enqueue(2, "00000000-0000-4000-8000-000000000012", "cash_accounts", "INSERT", 1,
@@ -131,7 +131,7 @@ class SyncInboxApplierTest {
         assertEquals(2, SyncInboxApplier.applyPending(db))
         assertEquals(1, scalar("SELECT COUNT(*) FROM currencies WHERE code='TST' AND sync_uuid='00000000-0000-4000-8000-000000000011'"))
         assertEquals(77.0, decimal("SELECT balance FROM cash_accounts WHERE currency_code='TST'"), 0.0001)
-        assertTrue(text("SELECT apply_error FROM sync_inbox WHERE remote_id=3").contains("UNSAFE_POLYMORPHIC_ACCOUNT_REFERENCE"))
+        assertTrue(text("SELECT apply_error FROM sync_inbox WHERE remote_id=3").startsWith("UNSUPPORTED_OPENING_ACCOUNT_TYPE:PRODUCT"))
         assertEquals(0, scalar("SELECT applied FROM sync_inbox WHERE remote_id=3"))
     }
 

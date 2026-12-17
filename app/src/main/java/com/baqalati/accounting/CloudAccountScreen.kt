@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.baqalati.sync.SyncEntityPolicy
 import java.util.concurrent.Executors
 
 @Composable
@@ -30,6 +31,23 @@ internal fun CloudAccountScreen(db: BaqalatiDatabase, onMessage: (String) -> Uni
     var role by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
+    var membershipLookupKey by remember { mutableStateOf("") }
+    var employees by remember { mutableStateOf(emptyList<BaqalatiCloud.CloudEmployee>()) }
+    var employeeUsername by remember { mutableStateOf("") }
+    var employeeName by remember { mutableStateOf("") }
+    var employeePassword by remember { mutableStateOf("") }
+    var newEmployeeRole by remember { mutableStateOf("ACCOUNTANT") }
+    var roleTarget by remember { mutableStateOf<BaqalatiCloud.CloudEmployee?>(null) }
+    var permissionTarget by remember { mutableStateOf<BaqalatiCloud.CloudEmployee?>(null) }
+    var permissionDraft by remember { mutableStateOf<Map<String, Boolean?>>(emptyMap()) }
+    val permissionEntities = listOf(
+        "products" to "المنتجات", "product_units" to "وحدات المنتجات", "parties" to "العملاء والموردون",
+        "invoices" to "الفواتير", "invoice_items" to "تفاصيل الفواتير", "stock_movements" to "حركة المخزون",
+        "cash_entries" to "الحركات النقدية", "journal_entries" to "القيود المحاسبية",
+        "journal_vouchers" to "السندات اليدوية", "expenses" to "المصروفات", "currencies" to "العملات",
+        "cash_accounts" to "أرصدة النقد", "party_balances" to "أرصدة الأطراف",
+        "annual_closings" to "الإقفالات السنوية", "annual_opening_balances" to "الأرصدة الافتتاحية"
+    )
 
     DisposableEffect(Unit) { onDispose { executor.shutdown() } }
 
@@ -43,6 +61,31 @@ internal fun CloudAccountScreen(db: BaqalatiDatabase, onMessage: (String) -> Uni
                 busy = false
                 message = result.getOrElse { "تعذر إكمال العملية: ${it.message ?: "خطأ اتصال"}" }
             }
+        }
+    }
+
+    LaunchedEffect(session?.userId, orgUuid, busy) {
+        val current = session
+        if (current == null || orgUuid.isBlank()) {
+            role = ""
+            employees = emptyList()
+            membershipLookupKey = ""
+            return@LaunchedEffect
+        }
+        val lookupKey = "${current.userId}|$orgUuid"
+        if (busy || membershipLookupKey == lookupKey) return@LaunchedEffect
+        role = ""
+        employees = emptyList()
+        membershipLookupKey = lookupKey
+        runCloud {
+            val active = BaqalatiCloud.activeSession(context) ?: error("سجّل الدخول مجدداً")
+            val membership = BaqalatiCloud.findMembership(active) ?: error("الحساب غير مرتبط بمنشأة نشطة")
+            require(SyncEntityPolicy.isSameOrganization(orgUuid, membership.first)) {
+                "الحساب الحالي لا يطابق المنشأة المرتبطة بهذه القاعدة المحلية"
+            }
+            role = membership.second
+            employees = if (role in setOf("OWNER", "MANAGER")) BaqalatiCloud.employees(active) else emptyList()
+            "تم تحديث بيانات المنشأة والموظفين"
         }
     }
 
@@ -75,7 +118,7 @@ internal fun CloudAccountScreen(db: BaqalatiDatabase, onMessage: (String) -> Uni
                         OutlinedTextField(organizationName, { organizationName = it }, label = { Text("اسم المنشأة (للمالك الجديد)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                         Button(onClick = {
                             runCloud {
-                                val current = session ?: error("انتهت الجلسة")
+                                val current = BaqalatiCloud.activeSession(context) ?: error("سجّل الدخول مجدداً")
                                 val membership = BaqalatiCloud.findMembership(current)
                                 val organization = if (membership != null) membership.first else {
                                     require(organizationName.isNotBlank()) { "أدخل اسم المنشأة لإنشائها بحساب المالك" }
@@ -88,16 +131,16 @@ internal fun CloudAccountScreen(db: BaqalatiDatabase, onMessage: (String) -> Uni
                                 BaqalatiSyncWorker.runNow(context)
                                 orgUuid = organization
                                 role = membership?.second ?: "OWNER"
+                                employees = if (role in setOf("OWNER", "MANAGER")) BaqalatiCloud.employees(current) else emptyList()
                                 "تم ربط الهاتف بالمنشأة بنجاح. الدور: ${role.ifBlank { "عضو" }}"
                             }
                         }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                             Icon(Icons.Default.CloudDone, null); Spacer(Modifier.width(8.dp)); Text("ربط / إنشاء المنشأة وتسجيل الجهاز")
                         }
                     } else {
-                        Text("المزامنة السحابية تعمل على رفع سجل التغييرات واستقبال أحداث الأجهزة الأخرى. تطبيق السجلات المرتبطة محلياً ينتظر استكمال ربط UUID للعلاقات لضمان سلامة الفواتير والمخزون.")
+                        Text("تعمل المزامنة تلقائياً عند توفر الإنترنت، وتبقى التغييرات محفوظة محلياً عند انقطاعه. تُحفظ الأحداث التي تتعارض مع تعديل محلي أو علاقة مفقودة للمراجعة دون استبدال بياناتك.")
                         Text(db.syncRuntimeSummary(), style = MaterialTheme.typography.bodySmall)
                         Button(onClick = {
-                            db.seedInitialSyncOutbox()
                             BaqalatiSyncWorker.schedule(context)
                             BaqalatiSyncWorker.runNow(context)
                             message = "تم وضع المزامنة في قائمة التنفيذ؛ ستعمل عند توفر الإنترنت."
@@ -105,9 +148,72 @@ internal fun CloudAccountScreen(db: BaqalatiDatabase, onMessage: (String) -> Uni
                             Icon(Icons.Default.CloudDone, null); Spacer(Modifier.width(8.dp)); Text("مزامنة الآن")
                         }
                     }
+                    if (role in setOf("OWNER", "MANAGER") && orgUuid.isNotBlank()) {
+                        HorizontalDivider()
+                        Text("الموظفون والصلاحيات", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text("تُطبّق الأدوار على الخادم؛ المدير لا يستطيع إدارة مالك المنشأة أو مدير آخر.", style = MaterialTheme.typography.bodySmall)
+                        OutlinedTextField(employeeUsername, { employeeUsername = it }, label = { Text("اسم المستخدم الجديد") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(employeeName, { employeeName = it }, label = { Text("اسم الموظف") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(employeePassword, { employeePassword = it }, label = { Text("كلمة مرور مؤقتة (10 أحرف على الأقل)") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            Text("الدور: $newEmployeeRole")
+                            TextButton(onClick = {
+                                val roles = listOf("ACCOUNTANT", "CASHIER", "INVENTORY", "VIEWER")
+                                newEmployeeRole = roles[(roles.indexOf(newEmployeeRole) + 1).mod(roles.size)]
+                            }) { Text("تغيير الدور") }
+                        }
+                        Button(onClick = {
+                            if (employeeUsername.isBlank() || employeePassword.length < 10) {
+                                message = "أدخل اسم مستخدم وكلمة مرور من 10 أحرف على الأقل"
+                                return@Button
+                            }
+                            runCloud {
+                                val active = BaqalatiCloud.activeSession(context) ?: error("سجّل الدخول مجدداً")
+                                BaqalatiCloud.createEmployee(active, employeeUsername, employeeName, employeePassword, newEmployeeRole)
+                                employees = BaqalatiCloud.employees(active)
+                                employeeUsername = ""
+                                employeeName = ""
+                                employeePassword = ""
+                                "تم إنشاء حساب الموظف بالدور $newEmployeeRole"
+                            }
+                        }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("إنشاء حساب الموظف") }
+
+                        employees.forEach { employee ->
+                            val canManageEmployee = employee.userId != session?.userId &&
+                                employee.role != "OWNER" &&
+                                (role == "OWNER" || employee.role != "MANAGER")
+                            Card(Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(employee.displayName.ifBlank { employee.username }, fontWeight = FontWeight.SemiBold)
+                                    Text("@${employee.username} • ${employee.role} • ${if (employee.active) "نشط" else "موقوف"}", style = MaterialTheme.typography.bodySmall)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        TextButton(onClick = { roleTarget = employee }, enabled = !busy && canManageEmployee) { Text("تغيير الدور") }
+                                        if (role == "OWNER" && canManageEmployee) {
+                                            TextButton(onClick = {
+                                                permissionTarget = employee
+                                                permissionDraft = permissionEntities.associate { (table, _) ->
+                                                    table to employee.permissions.optJSONObject(table)?.let { it.optBoolean("write") }
+                                                }
+                                            }, enabled = !busy) { Text("الصلاحيات") }
+                                        }
+                                        TextButton(onClick = {
+                                            runCloud {
+                                                val active = BaqalatiCloud.activeSession(context) ?: error("سجّل الدخول مجدداً")
+                                                BaqalatiCloud.manageEmployee(active, employee.userId, if (employee.active) "SUSPEND" else "REACTIVATE")
+                                                employees = BaqalatiCloud.employees(active)
+                                                if (employee.active) "تم إيقاف حساب ${employee.username}" else "تمت إعادة تفعيل حساب ${employee.username}"
+                                            }
+                                        }, enabled = !busy && canManageEmployee) { Text(if (employee.active) "إيقاف" else "إعادة تفعيل") }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     OutlinedButton(onClick = {
                         BaqalatiCloud.clearSession(context)
                         session = null
+                        role = ""
+                        employees = emptyList()
                         message = "تم تسجيل الخروج من الحساب السحابي"
                     }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                         Icon(Icons.Default.Logout, null); Spacer(Modifier.width(8.dp)); Text("تسجيل الخروج")
@@ -118,5 +224,80 @@ internal fun CloudAccountScreen(db: BaqalatiDatabase, onMessage: (String) -> Uni
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (message.isNotBlank()) Text(message, color = MaterialTheme.colorScheme.primary)
         Text("مهم: لا تنشئ منشأة ثانية إذا كان الحساب عضواً في منشأة موجودة. يجب استخدام حساب المالك لإنشاء المنشأة لأول مرة.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+
+    roleTarget?.let { employee ->
+        val canAssignManager = role == "OWNER"
+        val availableRoles = if (role == "OWNER") listOf("MANAGER", "ACCOUNTANT", "CASHIER", "INVENTORY", "VIEWER") else listOf("ACCOUNTANT", "CASHIER", "INVENTORY", "VIEWER")
+        AlertDialog(
+            onDismissRequest = { roleTarget = null },
+            title = { Text("تغيير دور ${employee.username}") },
+            text = {
+                Column {
+                    availableRoles.forEach { newRole ->
+                        TextButton(onClick = {
+                            roleTarget = null
+                            runCloud {
+                                val active = BaqalatiCloud.activeSession(context) ?: error("سجّل الدخول مجدداً")
+                                BaqalatiCloud.manageEmployee(active, employee.userId, "CHANGE_ROLE", newRole)
+                                employees = BaqalatiCloud.employees(active)
+                                "تم تغيير دور ${employee.username} إلى $newRole"
+                            }
+                        }, enabled = !busy && (canAssignManager || newRole != "MANAGER")) { Text(newRole) }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { roleTarget = null }) { Text("إغلاق") } }
+        )
+    }
+
+    permissionTarget?.let { employee ->
+        AlertDialog(
+            onDismissRequest = { permissionTarget = null },
+            title = { Text("صلاحيات ${employee.username}") },
+            text = {
+                Column(
+                    Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("اختر صلاحية الكتابة لكل كيان. خيار «حسب الدور» يعيد الإعداد الافتراضي للدور.", style = MaterialTheme.typography.bodySmall)
+                    permissionEntities.forEach { (table, label) ->
+                        Text(label, fontWeight = FontWeight.SemiBold)
+                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            listOf("حسب الدور" to null, "قراءة فقط" to false, "كتابة" to true).forEach { (choice, allowed) ->
+                                Row(
+                                    Modifier.weight(1f),
+                                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                                ) {
+                                    RadioButton(
+                                        selected = permissionDraft[table] == allowed,
+                                        onClick = { permissionDraft = permissionDraft.toMutableMap().apply { put(table, allowed) } },
+                                        enabled = !busy
+                                    )
+                                    Text(choice, style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val updated = org.json.JSONObject().apply {
+                        permissionDraft.forEach { (table, canWrite) ->
+                            if (canWrite != null) put(table, org.json.JSONObject().put("write", canWrite))
+                        }
+                    }
+                    runCloud {
+                        val active = BaqalatiCloud.activeSession(context) ?: error("سجّل الدخول مجدداً")
+                        BaqalatiCloud.updateEmployeePermissions(active, employee.userId, updated)
+                        employees = BaqalatiCloud.employees(active)
+                        permissionTarget = null
+                        "تم تحديث صلاحيات ${employee.username}"
+                    }
+                }, enabled = !busy) { Text("حفظ") }
+            },
+            dismissButton = { TextButton(onClick = { permissionTarget = null }, enabled = !busy) { Text("إلغاء") } }
+        )
     }
 }

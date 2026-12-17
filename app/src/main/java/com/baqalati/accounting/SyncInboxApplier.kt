@@ -104,8 +104,29 @@ internal object SyncInboxApplier {
                             row.put("source_id", localId)
                         }
 
-                        if (table == "annual_opening_balances" && payload.optLong("account_id", 0) != 0L) {
-                            throw IllegalArgumentException("UNSAFE_POLYMORPHIC_ACCOUNT_REFERENCE")
+                        if (table == "annual_opening_balances") {
+                            val accountType = payload.optString("account_type").uppercase()
+                            require(SyncEntityPolicy.isSupportedOpeningBalanceAccountType(accountType)) {
+                                "UNSUPPORTED_OPENING_ACCOUNT_TYPE:$accountType"
+                            }
+                            val hasAccountId = payload.has("account_id") && !payload.isNull("account_id")
+                            val parentTable = SyncEntityPolicy.openingBalanceAccountParent(accountType)
+                            if (parentTable == null) {
+                                require(!hasAccountId) { "CASH_OPENING_ACCOUNT_MUST_BE_NULL" }
+                                require(!refs.has("account_id") || refs.isNull("account_id")) { "CASH_OPENING_ACCOUNT_REF_MUST_BE_NULL" }
+                                row.putNull("account_id")
+                            } else {
+                                require(hasAccountId) { "MISSING_OPENING_ACCOUNT_ID:$accountType" }
+                                require(payload.has("_sync_refs") && refs.has("account_id") && !refs.isNull("account_id")) {
+                                    "MISSING_OPENING_ACCOUNT_UUID:$accountType"
+                                }
+                                val accountUuid = refs.optString("account_id")
+                                val localAccountId = db.rawQuery(
+                                    "SELECT id FROM `$parentTable` WHERE sync_uuid=?", arrayOf(accountUuid)
+                                ).use { if (it.moveToFirst()) it.getLong(0) else null }
+                                require(localAccountId != null) { "WAITING_FOR_OPENING_ACCOUNT:$parentTable:$accountUuid" }
+                                row.put("account_id", localAccountId)
+                            }
                         }
 
                         for ((column, _) in requiredRefs) {
@@ -120,6 +141,18 @@ internal object SyncInboxApplier {
                             check(count == 1) { "ENTITY_UPDATE_MISSED:$table:$uuid" }
                         } else {
                             // Reject collision on a natural key; do not merge unrelated local rows.
+                            if (table == "annual_opening_balances") {
+                                val accountId = if (row.containsKey("account_id")) row.getAsLong("account_id") else null
+                                val args = arrayOf(
+                                    payload.optString("fiscal_year"), payload.optString("account_type"),
+                                    accountId?.toString(), payload.optString("currency_code"), uuid
+                                )
+                                val collision = db.rawQuery(
+                                    "SELECT 1 FROM annual_opening_balances WHERE fiscal_year=? AND account_type=? AND account_id IS ? AND currency_code=? AND sync_uuid<>? LIMIT 1",
+                                    args
+                                ).use { it.moveToFirst() }
+                                require(!collision) { "NATURAL_KEY_CONFLICT:annual_opening_balances" }
+                            }
                             val naturalCollision = payload.optString(key).takeIf { it.isNotBlank() }
                             if (naturalCollision != null && key != "id") {
                                 val collision = db.rawQuery("SELECT 1 FROM `$table` WHERE `$key`=? AND sync_uuid<>?", arrayOf(naturalCollision, uuid)).use { it.moveToFirst() }

@@ -2,9 +2,18 @@ package com.baqalati.sync
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class SyncEntityPolicyTest {
+    @Test fun organizationIdentityMustMatchBeforeSync() {
+        val id = "abcdef12-3456-4000-8000-000000000001"
+        assertTrue(SyncEntityPolicy.isSameOrganization(id, id.uppercase()))
+        assertFalse(SyncEntityPolicy.isSameOrganization(id, "00000000-0000-4000-8000-000000000002"))
+        assertFalse(SyncEntityPolicy.isSameOrganization(id, null))
+        assertFalse(SyncEntityPolicy.isSameOrganization("", id))
+    }
+
     @Test fun invoiceAndLinesResolveParentsByUuidRelationship() {
         assertEquals(mapOf("party_id" to "parties", "product_id" to "products"), SyncEntityPolicy.relationships["invoices"])
         assertEquals(mapOf("invoice_id" to "invoices", "product_id" to "products"), SyncEntityPolicy.relationships["invoice_items"])

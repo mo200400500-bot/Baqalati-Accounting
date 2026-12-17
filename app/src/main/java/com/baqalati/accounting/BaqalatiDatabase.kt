@@ -260,6 +260,10 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                 val result = mappings.flatMap { (column, parent) ->
                     listOf("'$column'", "(SELECT sync_uuid FROM `$parent` WHERE id=$alias.`$column`)")
                 }.toMutableList()
+                if (table == "annual_opening_balances") {
+                    result += "'account_id'"
+                    result += "CASE WHEN $alias.account_id IS NULL THEN NULL WHEN $alias.account_type='INVENTORY' THEN (SELECT sync_uuid FROM products WHERE id=$alias.account_id) WHEN $alias.account_type IN ('CUSTOMER','SUPPLIER') THEN (SELECT sync_uuid FROM parties WHERE id=$alias.account_id) ELSE NULL END"
+                }
                 if (table in setOf("stock_movements", "cash_entries", "journal_entries")) {
                     val sourceUuid = when (table) {
                         "stock_movements" -> "CASE WHEN $alias.source IN ('SALE','PURCHASE') THEN (SELECT sync_uuid FROM invoices WHERE id=$alias.source_id) WHEN $alias.source IN ('OPENING','ADJUSTMENT') THEN (SELECT sync_uuid FROM products WHERE id=$alias.source_id) END"
@@ -335,12 +339,18 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         val d = readableDatabase
         fun count(sql: String) = d.rawQuery(sql, null).use { if (it.moveToFirst()) it.getInt(0) else 0 }
         val pending = count("SELECT COUNT(*) FROM sync_outbox WHERE status IN ('PENDING','FAILED')")
+        val permissionDenied = count("SELECT COUNT(*) FROM sync_outbox WHERE status='FAILED' AND last_error='ENTITY_PERMISSION_DENIED'")
         val received = count("SELECT COUNT(*) FROM sync_inbox WHERE applied=0")
         val blocked = count("SELECT COUNT(*) FROM sync_inbox WHERE applied=0 AND apply_error<>''")
+        val conflicts = count("SELECT COUNT(*) FROM sync_conflicts WHERE resolution='OPEN'")
         val blockedReason = d.rawQuery("SELECT apply_error FROM sync_inbox WHERE applied=0 AND apply_error<>'' ORDER BY remote_id LIMIT 1", null).use { if (it.moveToFirst()) it.getString(0) else "" }
+        val accountMismatch = d.rawQuery("SELECT last_error FROM sync_runtime WHERE id=1", null).use {
+            if (it.moveToFirst()) it.getString(0) in setOf("LOCAL_CLOUD_ORGANIZATION_MISMATCH", "ACTIVE_MEMBERSHIP_REQUIRED") else false
+        }
         val cursor = d.rawQuery("SELECT pull_cursor FROM sync_runtime WHERE id=1", null).use { if (it.moveToFirst()) it.getLong(0) else 0L }
         val reason = if (blockedReason.isBlank()) "" else " — سبب التوقف: $blockedReason"
-        return "بانتظار الرفع: $pending — أحداث مستلمة: $received (منها $blocked متوقفة بسبب علاقة أو تعارض)$reason — مؤشر السحابة: $cursor"
+        val accountReason = if (accountMismatch) " — أوقف الرفع: تحقق من تطابق الحساب والمنشأة المرتبطة" else ""
+        return "بانتظار الرفع: $pending (منها $permissionDenied مرفوضة بصلاحيات الحساب) — أحداث مستلمة: $received (منها $blocked متوقفة بسبب علاقة أو تعارض)$reason$accountReason — تعارضات تحتاج مراجعة: $conflicts — مؤشر السحابة: $cursor"
     }
 
     fun seedInitialSyncOutbox() {
@@ -362,6 +372,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                     "cash_entries" -> "'party_id',(SELECT sync_uuid FROM parties WHERE id=t.party_id),'source_id',CASE WHEN t.source_id=0 THEN NULL WHEN t.source IN ('SALE','PURCHASE') THEN (SELECT sync_uuid FROM invoices WHERE id=t.source_id) WHEN t.source='SETTLEMENT' THEN (SELECT sync_uuid FROM parties WHERE id=t.source_id) WHEN t.source='EXPENSE' THEN (SELECT sync_uuid FROM expenses WHERE id=t.source_id) END"
                     "journal_entries" -> "'source_id',CASE WHEN t.source_id=0 THEN NULL WHEN t.source IN ('INVOICE_SALE','INVOICE_PURCHASE') THEN (SELECT sync_uuid FROM invoices WHERE id=t.source_id) WHEN t.source='EXPENSE' THEN (SELECT sync_uuid FROM expenses WHERE id=t.source_id) WHEN t.source='CASH_MANUAL' THEN (SELECT sync_uuid FROM cash_entries WHERE id=t.source_id) WHEN t.source='MANUAL_VOUCHER' THEN (SELECT sync_uuid FROM journal_vouchers WHERE id=t.source_id) WHEN t.source IN ('OPENING_STOCK','PRODUCT_ADJUSTMENT') THEN (SELECT sync_uuid FROM products WHERE id=t.source_id) END"
                     "party_balances" -> "'party_id',(SELECT sync_uuid FROM parties WHERE id=t.party_id)"
+                    "annual_opening_balances" -> "'account_id',CASE WHEN t.account_id IS NULL THEN NULL WHEN t.account_type='INVENTORY' THEN (SELECT sync_uuid FROM products WHERE id=t.account_id) WHEN t.account_type IN ('CUSTOMER','SUPPLIER') THEN (SELECT sync_uuid FROM parties WHERE id=t.account_id) ELSE NULL END"
                     else -> ""
                 }
                 val payload = "json_set(json_object($json),'\$._sync_refs',json_object($refs))"
@@ -373,6 +384,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                     "cash_entries" -> "'party_id',(SELECT sync_uuid FROM parties WHERE id=CAST(json_extract(sync_outbox.payload,'\$.party_id') AS INTEGER)),'source_id',CASE WHEN json_extract(sync_outbox.payload,'\$.source') IN ('SALE','PURCHASE') THEN (SELECT sync_uuid FROM invoices WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) WHEN json_extract(sync_outbox.payload,'\$.source')='SETTLEMENT' THEN (SELECT sync_uuid FROM parties WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) WHEN json_extract(sync_outbox.payload,'\$.source')='EXPENSE' THEN (SELECT sync_uuid FROM expenses WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) END"
                     "journal_entries" -> "'source_id',CASE WHEN json_extract(sync_outbox.payload,'\$.source') IN ('INVOICE_SALE','INVOICE_PURCHASE') THEN (SELECT sync_uuid FROM invoices WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) WHEN json_extract(sync_outbox.payload,'\$.source')='EXPENSE' THEN (SELECT sync_uuid FROM expenses WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) WHEN json_extract(sync_outbox.payload,'\$.source')='CASH_MANUAL' THEN (SELECT sync_uuid FROM cash_entries WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) WHEN json_extract(sync_outbox.payload,'\$.source')='MANUAL_VOUCHER' THEN (SELECT sync_uuid FROM journal_vouchers WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) WHEN json_extract(sync_outbox.payload,'\$.source') IN ('OPENING_STOCK','PRODUCT_ADJUSTMENT') THEN (SELECT sync_uuid FROM products WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) END"
                     "party_balances" -> "'party_id',(SELECT sync_uuid FROM parties WHERE id=CAST(json_extract(sync_outbox.payload,'\$.party_id') AS INTEGER))"
+                    "annual_opening_balances" -> "'account_id',CASE WHEN json_extract(sync_outbox.payload,'\$.account_id') IS NULL THEN NULL WHEN json_extract(sync_outbox.payload,'\$.account_type')='INVENTORY' THEN (SELECT sync_uuid FROM products WHERE id=CAST(json_extract(sync_outbox.payload,'\$.account_id') AS INTEGER)) WHEN json_extract(sync_outbox.payload,'\$.account_type') IN ('CUSTOMER','SUPPLIER') THEN (SELECT sync_uuid FROM parties WHERE id=CAST(json_extract(sync_outbox.payload,'\$.account_id') AS INTEGER)) ELSE NULL END"
                     else -> ""
                 }
                 if (legacyRefs.isNotBlank()) {
