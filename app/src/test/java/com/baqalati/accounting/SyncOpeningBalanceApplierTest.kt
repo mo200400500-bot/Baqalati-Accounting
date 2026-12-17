@@ -43,7 +43,11 @@ class SyncOpeningBalanceApplierTest {
         enqueue(3, openingUuid(3), "CUSTOMER", 901L, partyUuid, "YER")
         enqueue(4, openingUuid(4), "SUPPLIER", 902L, partyUuid, "YER")
 
-        assertEquals(4, SyncInboxApplier.applyPending(db))
+        val applied = SyncInboxApplier.applyPending(db)
+        val errors = db.rawQuery("SELECT remote_id || ':' || apply_error FROM sync_inbox WHERE applied=0", null).use { c ->
+            buildList { while (c.moveToNext()) add(c.getString(0)) }.joinToString(" | ")
+        }
+        assertEquals("applied=$applied; errors=$errors", 4, applied)
         assertEquals(0, SyncInboxApplier.applyPending(db))
         assertEquals(4, scalar("SELECT COUNT(*) FROM annual_opening_balances"))
         assertEquals(0, scalar("SELECT COUNT(*) FROM sync_outbox"))
