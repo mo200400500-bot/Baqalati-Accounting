@@ -143,14 +143,17 @@ internal object SyncInboxApplier {
                             // Reject collision on a natural key; do not merge unrelated local rows.
                             if (table == "annual_opening_balances") {
                                 val accountId = if (row.containsKey("account_id")) row.getAsLong("account_id") else null
-                                val args = arrayOf(
-                                    payload.optString("fiscal_year"), payload.optString("account_type"),
-                                    accountId?.toString(), payload.optString("currency_code"), uuid
-                                )
-                                val collision = db.rawQuery(
-                                    "SELECT 1 FROM annual_opening_balances WHERE fiscal_year=? AND account_type=? AND account_id IS ? AND currency_code=? AND sync_uuid<>? LIMIT 1",
-                                    args
-                                ).use { it.moveToFirst() }
+                                val collision = if (accountId == null) {
+                                    db.rawQuery(
+                                        "SELECT 1 FROM annual_opening_balances WHERE fiscal_year=? AND account_type=? AND account_id IS NULL AND currency_code=? AND sync_uuid<>? LIMIT 1",
+                                        arrayOf(payload.optString("fiscal_year"), payload.optString("account_type"), payload.optString("currency_code"), uuid)
+                                    ).use { it.moveToFirst() }
+                                } else {
+                                    db.rawQuery(
+                                        "SELECT 1 FROM annual_opening_balances WHERE fiscal_year=? AND account_type=? AND account_id=? AND currency_code=? AND sync_uuid<>? LIMIT 1",
+                                        arrayOf(payload.optString("fiscal_year"), payload.optString("account_type"), accountId.toString(), payload.optString("currency_code"), uuid)
+                                    ).use { it.moveToFirst() }
+                                }
                                 require(!collision) { "NATURAL_KEY_CONFLICT:annual_opening_balances" }
                             }
                             val naturalCollision = payload.optString(key).takeIf { it.isNotBlank() }
