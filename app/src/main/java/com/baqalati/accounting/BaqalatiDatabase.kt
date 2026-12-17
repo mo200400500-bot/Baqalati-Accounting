@@ -9,7 +9,9 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
-class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.db", null, 13) {
+internal const val BAQALATI_DATABASE_VERSION = 14
+
+class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.db", null, BAQALATI_DATABASE_VERSION) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE products(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,sku TEXT NOT NULL DEFAULT '',category TEXT NOT NULL DEFAULT 'عام',unit TEXT NOT NULL DEFAULT 'حبة',cost REAL NOT NULL DEFAULT 0,price REAL NOT NULL DEFAULT 0,qty REAL NOT NULL DEFAULT 0,min_qty REAL NOT NULL DEFAULT 0,active INTEGER NOT NULL DEFAULT 1)")
         db.execSQL("CREATE TABLE product_units(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id INTEGER NOT NULL,unit_name TEXT NOT NULL,factor REAL NOT NULL DEFAULT 1,price REAL NOT NULL DEFAULT 0,barcode TEXT NOT NULL DEFAULT '',FOREIGN KEY(product_id) REFERENCES products(id))")
@@ -136,6 +138,35 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
             installSyncPayloadInfrastructure(db)
             installSyncRuntimeInfrastructure(db)
         }
+        if (oldVersion < 14) {
+            // Recreate payload triggers with the real accounting types and repair queued snapshots
+            // created by earlier versions where RECEIVABLE/PAYABLE account UUIDs were omitted.
+            installSyncPayloadInfrastructure(db)
+            repairOpeningBalanceSyncRefs(db)
+        }
+    }
+
+    private fun repairOpeningBalanceSyncRefs(db: SQLiteDatabase) {
+        db.execSQL("""
+            UPDATE sync_outbox
+            SET payload=json_set(payload, '$._sync_refs', json_object(
+                'account_id', CASE
+                    WHEN json_extract(payload, '$.account_id') IS NULL THEN NULL
+                    WHEN json_extract(payload, '$.account_type')='INVENTORY' THEN (
+                        SELECT sync_uuid FROM products
+                        WHERE id=CAST(json_extract(sync_outbox.payload, '$.account_id') AS INTEGER)
+                    )
+                    WHEN json_extract(payload, '$.account_type') IN ('RECEIVABLE','PAYABLE','CUSTOMER','SUPPLIER') THEN (
+                        SELECT sync_uuid FROM parties
+                        WHERE id=CAST(json_extract(sync_outbox.payload, '$.account_id') AS INTEGER)
+                    )
+                    ELSE NULL
+                END
+            ))
+            WHERE entity_table='annual_opening_balances'
+              AND operation<>'DELETE'
+              AND status IN ('PENDING','FAILED')
+        """.trimIndent())
     }
 
     /**
@@ -262,7 +293,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                 }.toMutableList()
                 if (table == "annual_opening_balances") {
                     result += "'account_id'"
-                    result += "CASE WHEN $alias.account_id IS NULL THEN NULL WHEN $alias.account_type='INVENTORY' THEN (SELECT sync_uuid FROM products WHERE id=$alias.account_id) WHEN $alias.account_type IN ('CUSTOMER','SUPPLIER') THEN (SELECT sync_uuid FROM parties WHERE id=$alias.account_id) ELSE NULL END"
+                    result += "CASE WHEN $alias.account_id IS NULL THEN NULL WHEN $alias.account_type='INVENTORY' THEN (SELECT sync_uuid FROM products WHERE id=$alias.account_id) WHEN $alias.account_type IN ('RECEIVABLE','PAYABLE','CUSTOMER','SUPPLIER') THEN (SELECT sync_uuid FROM parties WHERE id=$alias.account_id) ELSE NULL END"
                 }
                 if (table in setOf("stock_movements", "cash_entries", "journal_entries")) {
                     val sourceUuid = when (table) {
@@ -372,7 +403,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                     "cash_entries" -> "'party_id',(SELECT sync_uuid FROM parties WHERE id=t.party_id),'source_id',CASE WHEN t.source_id=0 THEN NULL WHEN t.source IN ('SALE','PURCHASE') THEN (SELECT sync_uuid FROM invoices WHERE id=t.source_id) WHEN t.source='SETTLEMENT' THEN (SELECT sync_uuid FROM parties WHERE id=t.source_id) WHEN t.source='EXPENSE' THEN (SELECT sync_uuid FROM expenses WHERE id=t.source_id) END"
                     "journal_entries" -> "'source_id',CASE WHEN t.source_id=0 THEN NULL WHEN t.source IN ('INVOICE_SALE','INVOICE_PURCHASE') THEN (SELECT sync_uuid FROM invoices WHERE id=t.source_id) WHEN t.source='EXPENSE' THEN (SELECT sync_uuid FROM expenses WHERE id=t.source_id) WHEN t.source='CASH_MANUAL' THEN (SELECT sync_uuid FROM cash_entries WHERE id=t.source_id) WHEN t.source='MANUAL_VOUCHER' THEN (SELECT sync_uuid FROM journal_vouchers WHERE id=t.source_id) WHEN t.source IN ('OPENING_STOCK','PRODUCT_ADJUSTMENT') THEN (SELECT sync_uuid FROM products WHERE id=t.source_id) END"
                     "party_balances" -> "'party_id',(SELECT sync_uuid FROM parties WHERE id=t.party_id)"
-                    "annual_opening_balances" -> "'account_id',CASE WHEN t.account_id IS NULL THEN NULL WHEN t.account_type='INVENTORY' THEN (SELECT sync_uuid FROM products WHERE id=t.account_id) WHEN t.account_type IN ('CUSTOMER','SUPPLIER') THEN (SELECT sync_uuid FROM parties WHERE id=t.account_id) ELSE NULL END"
+                    "annual_opening_balances" -> "'account_id',CASE WHEN t.account_id IS NULL THEN NULL WHEN t.account_type='INVENTORY' THEN (SELECT sync_uuid FROM products WHERE id=t.account_id) WHEN t.account_type IN ('RECEIVABLE','PAYABLE','CUSTOMER','SUPPLIER') THEN (SELECT sync_uuid FROM parties WHERE id=t.account_id) ELSE NULL END"
                     else -> ""
                 }
                 val payload = "json_set(json_object($json),'\$._sync_refs',json_object($refs))"
@@ -384,7 +415,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                     "cash_entries" -> "'party_id',(SELECT sync_uuid FROM parties WHERE id=CAST(json_extract(sync_outbox.payload,'\$.party_id') AS INTEGER)),'source_id',CASE WHEN json_extract(sync_outbox.payload,'\$.source') IN ('SALE','PURCHASE') THEN (SELECT sync_uuid FROM invoices WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) WHEN json_extract(sync_outbox.payload,'\$.source')='SETTLEMENT' THEN (SELECT sync_uuid FROM parties WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) WHEN json_extract(sync_outbox.payload,'\$.source')='EXPENSE' THEN (SELECT sync_uuid FROM expenses WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) END"
                     "journal_entries" -> "'source_id',CASE WHEN json_extract(sync_outbox.payload,'\$.source') IN ('INVOICE_SALE','INVOICE_PURCHASE') THEN (SELECT sync_uuid FROM invoices WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) WHEN json_extract(sync_outbox.payload,'\$.source')='EXPENSE' THEN (SELECT sync_uuid FROM expenses WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) WHEN json_extract(sync_outbox.payload,'\$.source')='CASH_MANUAL' THEN (SELECT sync_uuid FROM cash_entries WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) WHEN json_extract(sync_outbox.payload,'\$.source')='MANUAL_VOUCHER' THEN (SELECT sync_uuid FROM journal_vouchers WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) WHEN json_extract(sync_outbox.payload,'\$.source') IN ('OPENING_STOCK','PRODUCT_ADJUSTMENT') THEN (SELECT sync_uuid FROM products WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) END"
                     "party_balances" -> "'party_id',(SELECT sync_uuid FROM parties WHERE id=CAST(json_extract(sync_outbox.payload,'\$.party_id') AS INTEGER))"
-                    "annual_opening_balances" -> "'account_id',CASE WHEN json_extract(sync_outbox.payload,'\$.account_id') IS NULL THEN NULL WHEN json_extract(sync_outbox.payload,'\$.account_type')='INVENTORY' THEN (SELECT sync_uuid FROM products WHERE id=CAST(json_extract(sync_outbox.payload,'\$.account_id') AS INTEGER)) WHEN json_extract(sync_outbox.payload,'\$.account_type') IN ('CUSTOMER','SUPPLIER') THEN (SELECT sync_uuid FROM parties WHERE id=CAST(json_extract(sync_outbox.payload,'\$.account_id') AS INTEGER)) ELSE NULL END"
+                    "annual_opening_balances" -> "'account_id',CASE WHEN json_extract(sync_outbox.payload,'\$.account_id') IS NULL THEN NULL WHEN json_extract(sync_outbox.payload,'\$.account_type')='INVENTORY' THEN (SELECT sync_uuid FROM products WHERE id=CAST(json_extract(sync_outbox.payload,'\$.account_id') AS INTEGER)) WHEN json_extract(sync_outbox.payload,'\$.account_type') IN ('RECEIVABLE','PAYABLE','CUSTOMER','SUPPLIER') THEN (SELECT sync_uuid FROM parties WHERE id=CAST(json_extract(sync_outbox.payload,'\$.account_id') AS INTEGER)) ELSE NULL END"
                     else -> ""
                 }
                 if (legacyRefs.isNotBlank()) {

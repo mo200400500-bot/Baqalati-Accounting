@@ -19,13 +19,13 @@ object SyncEntityPolicy {
     /** CASH has no polymorphic account id; inventory and party balances use distinct tables. */
     fun openingBalanceAccountParent(accountType: String): String? = when (accountType.uppercase()) {
         "INVENTORY" -> "products"
-        "CUSTOMER", "SUPPLIER" -> "parties"
+        "RECEIVABLE", "PAYABLE", "CUSTOMER", "SUPPLIER" -> "parties"
         "CASH" -> null
         else -> null
     }
 
     fun isSupportedOpeningBalanceAccountType(accountType: String): Boolean =
-        accountType.uppercase() in setOf("CASH", "INVENTORY", "CUSTOMER", "SUPPLIER")
+        accountType.uppercase() in setOf("CASH", "INVENTORY", "RECEIVABLE", "PAYABLE", "CUSTOMER", "SUPPLIER")
 
     val insertOrder = listOf(
         "currencies", "products", "parties", "journal_vouchers", "expenses", "invoices",

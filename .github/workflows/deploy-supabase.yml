@@ -2,21 +2,13 @@ name: Deploy Baqalati Supabase
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - feature/multi-tenant-foundation
-    paths:
-      - 'supabase/migrations/**'
-      - 'supabase/functions/**'
-      - 'supabase/config.toml'
-      - '.github/workflows/deploy-supabase.yml'
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Supabase CLI
         uses: supabase/setup-cli@v1

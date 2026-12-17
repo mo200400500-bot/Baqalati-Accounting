@@ -74,7 +74,7 @@ object BackupRestore {
         val tempDb = File(context.cacheDir, "baqalati-restore.db")
         val tempSettings = File(context.cacheDir, "baqalati-restore-settings.json")
         val tempLogo = File(context.cacheDir, "baqalati-restore-logo.png")
-        val tempBackground = File(context.cacheDir, "baqalati-restore-background.jpg")
+        val tempBackground = File(context.cacheDir, "baqalati-restore-background.png")
         tempDb.delete()
         tempSettings.delete()
         tempLogo.delete()
@@ -103,7 +103,7 @@ object BackupRestore {
             }
             check(integrity == "ok") { "النسخة الاحتياطية تالفة: $integrity" }
             val version = checkDb.version
-            check(version in 1..10) { "إصدار قاعدة البيانات غير متوافق: $version" }
+            check(version in 1..BAQALATI_DATABASE_VERSION) { "إصدار قاعدة البيانات غير متوافق أو أحدث من هذا التطبيق: $version (الحد المدعوم: $BAQALATI_DATABASE_VERSION)" }
             val requiredTables = listOf("products", "parties", "invoices", "invoice_items", "cash_entries")
             val tableCount = checkDb.rawQuery(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN (${requiredTables.joinToString(",") { "'${it}'" }})", null

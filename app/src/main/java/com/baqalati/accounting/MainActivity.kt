@@ -591,7 +591,7 @@ private fun isValidInvoiceDate(dateStr: String): Boolean {
 }
 
 private data class StoreBrandingData(
-    val storeName: String = "بقالة الجنوبي التجارية",
+    val storeName: String = "",
     val phone: String = "",
     val address: String = "",
     val notes: String = "شكراً لتعاملكم معنا"
@@ -600,7 +600,7 @@ private data class StoreBrandingData(
 private fun loadStoreBranding(context: Context): StoreBrandingData {
     val prefs = context.getSharedPreferences("baqalati_store_branding", Context.MODE_PRIVATE)
     return StoreBrandingData(
-        storeName = prefs.getString("store_name", "بقالة الجنوبي التجارية").orEmpty().ifBlank { "بقالة الجنوبي التجارية" },
+        storeName = prefs.getString("store_name", "").orEmpty().let { if (it == "بقالة الجنوبي التجارية") "" else it },
         phone = prefs.getString("store_phone", "").orEmpty(),
         address = prefs.getString("store_address", "").orEmpty(),
         notes = prefs.getString("store_notes", "شكراً لتعاملكم معنا").orEmpty()
@@ -610,7 +610,7 @@ private fun loadStoreBranding(context: Context): StoreBrandingData {
 private fun saveStoreBranding(context: Context, branding: StoreBrandingData) {
     context.getSharedPreferences("baqalati_store_branding", Context.MODE_PRIVATE)
         .edit()
-        .putString("store_name", branding.storeName.trim().ifBlank { "بقالة الجنوبي التجارية" })
+        .putString("store_name", branding.storeName.trim())
         .putString("store_phone", branding.phone.trim())
         .putString("store_address", branding.address.trim())
         .putString("store_notes", branding.notes.trim())

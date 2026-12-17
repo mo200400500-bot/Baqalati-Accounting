@@ -40,8 +40,8 @@ class SyncOpeningBalanceApplierTest {
     @Test fun cashHasNoParentAndInventoryAndPartyTypesResolveTheirOwnUuidTables() {
         enqueue(1, openingUuid(1), "CASH", null, null, "YER")
         enqueue(2, openingUuid(2), "INVENTORY", 900L, productUuid, "YER")
-        enqueue(3, openingUuid(3), "CUSTOMER", 901L, partyUuid, "YER")
-        enqueue(4, openingUuid(4), "SUPPLIER", 902L, partyUuid, "YER")
+        enqueue(3, openingUuid(3), "RECEIVABLE", 901L, partyUuid, "YER")
+        enqueue(4, openingUuid(4), "PAYABLE", 902L, partyUuid, "YER")
 
         val applied = SyncInboxApplier.applyPending(db)
         val errors = db.rawQuery("SELECT remote_id || ':' || apply_error FROM sync_inbox WHERE applied=0", null).use { c ->
@@ -58,7 +58,7 @@ class SyncOpeningBalanceApplierTest {
         val localProduct = scalar("SELECT id FROM products WHERE sync_uuid=?", productUuid)
         val localParty = scalar("SELECT id FROM parties WHERE sync_uuid=?", partyUuid)
         assertEquals(localProduct, scalar("SELECT account_id FROM annual_opening_balances WHERE account_type='INVENTORY'"))
-        assertEquals(2, scalar("SELECT COUNT(*) FROM annual_opening_balances WHERE account_type IN ('CUSTOMER','SUPPLIER') AND account_id=?", localParty.toString()))
+        assertEquals(2, scalar("SELECT COUNT(*) FROM annual_opening_balances WHERE account_type IN ('RECEIVABLE','PAYABLE') AND account_id=?", localParty.toString()))
         assertFalse(localProduct == 900L)
         assertFalse(localParty == 901L)
     }

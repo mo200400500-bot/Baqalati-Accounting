@@ -47,6 +47,10 @@ jobs:
         env:
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
+          if [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "::error::SUPABASE_ANON_KEY repository secret is required for a cloud-enabled APK."
+            exit 1
+          fi
           chmod +x gradlew
           ./gradlew assembleDebug -PSUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
 
