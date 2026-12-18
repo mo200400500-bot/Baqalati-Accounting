@@ -33,7 +33,6 @@ class BaqalatiSyncWorker(context: Context, params: WorkerParameters) : Worker(co
                 db.writableDatabase.execSQL("UPDATE sync_runtime SET last_error=? WHERE id=1", arrayOf(reason))
                 return Result.success()
             }
-            db.seedInitialSyncOutbox()
             val sql = db.readableDatabase
             val selected = mutableListOf<Pending>()
             sql.rawQuery("""SELECT o.id,o.event_uuid,o.entity_table,o.entity_uuid,o.operation,o.payload,

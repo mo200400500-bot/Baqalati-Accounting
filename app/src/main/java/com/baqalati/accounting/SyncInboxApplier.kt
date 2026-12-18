@@ -157,11 +157,31 @@ internal object SyncInboxApplier {
                                 require(!collision) { "NATURAL_KEY_CONFLICT:annual_opening_balances" }
                             }
                             val naturalCollision = payload.optString(key).takeIf { it.isNotBlank() }
+                            var adoptedExistingRow = false
                             if (naturalCollision != null && key != "id") {
-                                val collision = db.rawQuery("SELECT 1 FROM `$table` WHERE `$key`=? AND sync_uuid<>?", arrayOf(naturalCollision, uuid)).use { it.moveToFirst() }
-                                require(!collision) { "NATURAL_KEY_CONFLICT:$table.$key" }
+                                val existingNaturalUuid = db.rawQuery(
+                                    "SELECT sync_uuid FROM `$table` WHERE `$key`=? AND sync_uuid<>? LIMIT 1",
+                                    arrayOf(naturalCollision, uuid)
+                                ).use { if (it.moveToFirst()) it.getString(0) else null }
+                                if (existingNaturalUuid != null) {
+                                    val hasPendingLocalWrite = db.rawQuery(
+                                        "SELECT 1 FROM sync_outbox WHERE entity_table=? AND entity_uuid=? AND status IN ('PENDING','FAILED') LIMIT 1",
+                                        arrayOf(table, existingNaturalUuid)
+                                    ).use { it.moveToFirst() }
+                                    require(!hasPendingLocalWrite && canAdoptDefaultNaturalRow(db, table, naturalCollision)) {
+                                        "NATURAL_KEY_CONFLICT:$table.$key"
+                                    }
+                                    // A fresh install already contains built-in currency and empty cash rows.
+                                    // Adopt their remote UUID instead of duplicating or rejecting the canonical row.
+                                    check(db.update(table, row, "`$key`=?", arrayOf(naturalCollision)) == 1) {
+                                        "NATURAL_KEY_ADOPTION_FAILED:$table.$key"
+                                    }
+                                    adoptedExistingRow = true
+                                }
                             }
-                            check(db.insertOrThrow(table, null, row) != -1L) { "ENTITY_INSERT_FAILED:$table" }
+                            if (!adoptedExistingRow) {
+                                check(db.insertOrThrow(table, null, row) != -1L) { "ENTITY_INSERT_FAILED:$table" }
+                            }
                         }
                         saveVersion(db, table, uuid, version)
                         markApplied(db, remoteId, "")
@@ -181,6 +201,36 @@ internal object SyncInboxApplier {
             }
         }
         return applied
+    }
+
+    private fun canAdoptDefaultNaturalRow(db: SQLiteDatabase, table: String, naturalKey: String): Boolean {
+        return when (table) {
+            "currencies" -> {
+                val defaults = mapOf(
+                    "YER" to ("ريال يمني" to 1.0),
+                    "SAR" to ("ريال سعودي" to 140.0),
+                    "USD" to ("دولار أمريكي" to 530.0)
+                )
+                val expected = defaults[naturalKey]
+                expected != null && db.rawQuery(
+                    "SELECT name,rate_to_yer,active FROM currencies WHERE code=?", arrayOf(naturalKey)
+                ).use { c ->
+                    c.moveToFirst() && c.getString(0) == expected.first &&
+                        kotlin.math.abs(c.getDouble(1) - expected.second) < 0.000001 && c.getInt(2) == 1
+                }
+            }
+            "cash_accounts" -> db.rawQuery(
+                """SELECT ca.balance FROM cash_accounts ca
+                   WHERE ca.currency_code=?
+                   AND ABS(ca.balance)<0.000001
+                   AND NOT EXISTS (
+                       SELECT 1 FROM cash_entries ce
+                       WHERE ce.currency_code=ca.currency_code
+                   )""",
+                arrayOf(naturalKey)
+            ).use { c -> c.moveToFirst() }
+            else -> false
+        }
     }
 
     private fun tableColumns(db: SQLiteDatabase, table: String): Set<String> = buildSet {

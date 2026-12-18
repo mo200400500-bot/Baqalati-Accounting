@@ -120,13 +120,23 @@ internal fun CloudAccountScreen(db: BaqalatiDatabase, onMessage: (String) -> Uni
                             runCloud {
                                 val current = BaqalatiCloud.activeSession(context) ?: error("سجّل الدخول مجدداً")
                                 val membership = BaqalatiCloud.findMembership(current)
-                                val organization = if (membership != null) membership.first else {
+                                val isNewOrganization = membership == null
+                                val organization = if (!isNewOrganization) membership!!.first else {
                                     require(organizationName.isNotBlank()) { "أدخل اسم المنشأة لإنشائها بحساب المالك" }
                                     BaqalatiCloud.createOrganization(current, organizationName)
                                 }
+                                // Joining an existing organization must start with a clean local ledger.
+                                // Never upload a second phone's unrelated local records as initial snapshots.
+                                if (!isNewOrganization) {
+                                    require(!db.hasLocalBusinessData()) {
+                                        "هذه القاعدة تحتوي بيانات محاسبية محلية. لحماية الأرصدة ومنع دمج سجلات مكررة، اربط المنشأة من هاتف بقاعدة فارغة أو أنشئ نسخة احتياطية واطلب آلية ترحيل قبل المتابعة."
+                                    }
+                                }
                                 BaqalatiCloud.registerDevice(current, db.deviceUuid(), "${Build.MANUFACTURER} ${Build.MODEL}")
                                 db.setOrganizationProfile(organization, organizationName)
-                                db.seedInitialSyncOutbox()
+                                // Only the device that creates the cloud organization seeds its local ledger.
+                                // Existing members must pull the organization's data before creating local snapshots.
+                                if (isNewOrganization) db.seedInitialSyncOutbox()
                                 BaqalatiSyncWorker.schedule(context)
                                 BaqalatiSyncWorker.runNow(context)
                                 orgUuid = organization

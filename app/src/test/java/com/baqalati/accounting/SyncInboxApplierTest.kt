@@ -120,6 +120,79 @@ class SyncInboxApplierTest {
         assertEquals("LOCAL_UNSYNCED_CHANGE", text("SELECT apply_error FROM sync_inbox WHERE remote_id=1"))
     }
 
+    @Test fun freshDeviceAdoptsCanonicalCurrencyAndZeroCashRowsFromCloud() {
+        val remoteYerUuid = "00000000-0000-4000-8000-000000000021"
+        val remoteCashUuid = "00000000-0000-4000-8000-000000000022"
+        val localYerUuid = text("SELECT sync_uuid FROM currencies WHERE code='YER'")
+        val localCashUuid = text("SELECT sync_uuid FROM cash_accounts WHERE currency_code='YER'")
+        assertTrue(localYerUuid.isNotBlank())
+        assertTrue(localCashUuid.isNotBlank())
+
+        enqueue(1, remoteYerUuid, "currencies", "INSERT", 1,
+            payload("code" to "YER", "name" to "ريال يمني", "rate_to_yer" to 1.0, "active" to 1), refs())
+        enqueue(2, remoteCashUuid, "cash_accounts", "INSERT", 1,
+            payload("currency_code" to "YER", "balance" to 1250.0), refs())
+
+        assertEquals("Inbox errors: ${pendingErrors()}", 2, SyncInboxApplier.applyPending(db))
+        assertEquals(1, scalar("SELECT COUNT(*) FROM currencies WHERE code='YER'"))
+        assertEquals(remoteYerUuid, text("SELECT sync_uuid FROM currencies WHERE code='YER'"))
+        assertEquals(1, scalar("SELECT COUNT(*) FROM cash_accounts WHERE currency_code='YER'"))
+        assertEquals(remoteCashUuid, text("SELECT sync_uuid FROM cash_accounts WHERE currency_code='YER'"))
+        assertEquals(1250.0, decimal("SELECT balance FROM cash_accounts WHERE currency_code='YER'"), 0.0001)
+        assertEquals(0, scalar("SELECT COUNT(*) FROM sync_outbox"))
+    }
+
+    @Test fun joiningExistingOrganizationRequiresEmptyLocalLedgerButAllowsFreshDefaults() {
+        assertFalse(dbHelper.hasLocalBusinessData())
+        db.insertOrThrow("products", null, ContentValues().apply {
+            put("name", "محلي")
+            put("sku", "LOCAL")
+            put("category", "عام")
+            put("unit", "حبة")
+            put("cost", 1)
+            put("price", 2)
+            put("qty", 3)
+            put("min_qty", 0)
+            put("active", 1)
+        })
+        assertTrue(dbHelper.hasLocalBusinessData())
+    }
+
+    @Test fun zeroBalanceCashAccountWithBalancedHistoryIsNotAdopted() {
+        val remoteCashUuid = "00000000-0000-4000-8000-000000000023"
+        val localCashUuid = text("SELECT sync_uuid FROM cash_accounts WHERE currency_code='YER'")
+
+        db.insertOrThrow("cash_entries", null, ContentValues().apply {
+            put("type", "IN")
+            put("amount", 10.0)
+            put("note", "اختبار")
+            put("source", "MANUAL")
+            put("source_id", 0)
+            put("created_at", "2026-12-18")
+            put("currency_code", "YER")
+            put("exchange_rate", 1.0)
+        })
+        db.insertOrThrow("cash_entries", null, ContentValues().apply {
+            put("type", "OUT")
+            put("amount", 10.0)
+            put("note", "اختبار")
+            put("source", "MANUAL")
+            put("source_id", 0)
+            put("created_at", "2026-12-18")
+            put("currency_code", "YER")
+            put("exchange_rate", 1.0)
+        })
+
+        enqueue(1, remoteCashUuid, "cash_accounts", "INSERT", 1,
+            payload("currency_code" to "YER", "balance" to 500.0), refs())
+
+        assertEquals(0, SyncInboxApplier.applyPending(db))
+        assertEquals(localCashUuid, text("SELECT sync_uuid FROM cash_accounts WHERE currency_code='YER'"))
+        assertEquals(0, scalar("SELECT COUNT(*) FROM sync_entity_versions WHERE entity_table='cash_accounts' AND entity_uuid='$remoteCashUuid'"))
+        assertEquals("NATURAL_KEY_CONFLICT:cash_accounts.currency_code",
+            text("SELECT apply_error FROM sync_inbox WHERE remote_id=1"))
+    }
+
     @Test fun naturalPrimaryKeysArePreservedAndUnsupportedOpeningBalanceTypesAreDeferred() {
         enqueue(1, "00000000-0000-4000-8000-000000000011", "currencies", "INSERT", 1,
             payload("code" to "TST", "name" to "Test", "rate_to_yer" to 12.0, "active" to 1), refs())

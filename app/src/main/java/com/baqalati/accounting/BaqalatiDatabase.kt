@@ -463,6 +463,22 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         )
     }
 
+    /**
+     * Existing cloud organizations may only be joined from an empty local ledger.
+     * Default currency and zero-balance cash-account rows are infrastructure, not business data.
+     */
+    fun hasLocalBusinessData(): Boolean {
+        val tables = listOf(
+            "products", "product_units", "parties", "invoices", "invoice_items",
+            "stock_movements", "cash_entries", "journal_entries", "journal_vouchers",
+            "expenses", "party_balances", "annual_closings", "annual_opening_balances"
+        )
+        val db = readableDatabase
+        return tables.any { table ->
+            db.rawQuery("SELECT 1 FROM `$table` LIMIT 1", null).use { it.moveToFirst() }
+        }
+    }
+
     fun pendingSyncCount(): Int = readableDatabase.rawQuery(
         "SELECT COUNT(*) FROM sync_outbox WHERE status IN ('PENDING','FAILED')", null
     ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
