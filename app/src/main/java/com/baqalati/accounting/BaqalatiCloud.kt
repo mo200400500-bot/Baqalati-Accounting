@@ -158,24 +158,13 @@ internal object BaqalatiCloud {
             session.accessToken)
     }
 
-    fun pushSyncEvents(session: Session, events: JSONArray): JSONObject = requestRaw("POST", "/rest/v1/rpc/push_sync_events", events, session.accessToken)
+    fun pushSyncEvents(session: Session, events: JSONArray): JSONObject = request(
+        "POST", "/rest/v1/rpc/push_sync_events",
+        JSONObject().put("p_events", events), session.accessToken
+    )
 
     fun pullSyncEvents(session: Session, afterId: Long, limit: Int = 200): JSONObject = request("POST", "/rest/v1/rpc/pull_sync_events",
         JSONObject().put("p_after_id", afterId).put("p_limit", limit.coerceIn(1, 200)), session.accessToken)
-
-    private fun requestRaw(method: String, path: String, body: JSONArray, token: String): JSONObject {
-        val conn = URL(PROJECT_URL + path).openConnection() as HttpURLConnection
-        try {
-            conn.requestMethod = method; conn.connectTimeout = 20000; conn.readTimeout = 30000
-            conn.setRequestProperty("apikey", ANON_KEY); conn.setRequestProperty("Authorization", "Bearer $token")
-            conn.setRequestProperty("Content-Type", "application/json"); conn.setRequestProperty("Accept", "application/json")
-            conn.doOutput = true; conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-            val code = conn.responseCode
-            val text = (if (code in 200..299) conn.inputStream else conn.errorStream).bufferedReader().use { it.readText() }
-            if (code !in 200..299) error("فشل رفع أحداث المزامنة ($code): $text")
-            return JSONObject(text)
-        } finally { conn.disconnect() }
-    }
 
     private fun request(method: String, path: String, body: JSONObject, token: String?, expectScalar: Boolean = false): JSONObject {
         val conn = URL(PROJECT_URL + path).openConnection() as HttpURLConnection

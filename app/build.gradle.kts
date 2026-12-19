@@ -33,9 +33,8 @@ android {
 
     buildTypes {
         release {
-            val hasReleaseStore = configuredReleaseStoreFile.exists() && configuredReleaseStoreFile.length() > 0
-            // Debug builds remain buildable without a release key. Release tasks are guarded below.
-            signingConfig = if (hasReleaseStore) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
+            // Never sign a Release variant with the Debug certificate.
+            signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = false
         }
         debug {
@@ -82,7 +81,9 @@ android.testOptions.unitTests.isIncludeAndroidResources = true
 
 // Never publish a Release APK signed with the debug certificate.
 tasks.configureEach {
-    if (name == "assembleRelease" || name == "bundleRelease") {
+    // Guard the packaging tasks themselves: assembleRelease runs after its dependencies,
+    // so guarding only assembleRelease would be too late to prevent a signed APK being emitted.
+    if (name == "packageRelease" || name == "bundleRelease" || name == "assembleRelease") {
         doFirst {
             if (!configuredReleaseStoreFile.exists() || configuredReleaseStoreFile.length() == 0L) {
                 throw GradleException("مفتاح توقيع Release غير موجود. لا يجوز إصدار نسخة Release موقعة بمفتاح Debug.")
