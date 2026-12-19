@@ -28,6 +28,7 @@ internal fun CloudAccountScreen(db: BaqalatiDatabase, onMessage: (String) -> Uni
     var organizationName by remember { mutableStateOf("") }
     var session by remember { mutableStateOf(BaqalatiCloud.session(context)) }
     var orgUuid by remember { mutableStateOf(db.organizationUuid()) }
+    var cloudLinked by remember { mutableStateOf(db.isCloudLinked()) }
     var role by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
@@ -64,28 +65,42 @@ internal fun CloudAccountScreen(db: BaqalatiDatabase, onMessage: (String) -> Uni
         }
     }
 
-    LaunchedEffect(session?.userId, orgUuid, busy) {
+    LaunchedEffect(session?.userId, orgUuid, cloudLinked, busy) {
         val current = session
-        if (current == null || orgUuid.isBlank()) {
+        if (current == null) {
             role = ""
             employees = emptyList()
             membershipLookupKey = ""
             return@LaunchedEffect
         }
-        val lookupKey = "${current.userId}|$orgUuid"
+        val lookupKey = "${current.userId}|$orgUuid|$cloudLinked"
         if (busy || membershipLookupKey == lookupKey) return@LaunchedEffect
         role = ""
         employees = emptyList()
         membershipLookupKey = lookupKey
         runCloud {
             val active = BaqalatiCloud.activeSession(context) ?: error("سجّل الدخول مجدداً")
-            val membership = BaqalatiCloud.findMembership(active) ?: error("الحساب غير مرتبط بمنشأة نشطة")
-            require(SyncEntityPolicy.isSameOrganization(orgUuid, membership.first)) {
-                "الحساب الحالي لا يطابق المنشأة المرتبطة بهذه القاعدة المحلية"
+            val membership = BaqalatiCloud.findMembership(active)
+            if (!cloudLinked) {
+                // Older installations predate the explicit flag. Confirm linkage only
+                // when the authenticated membership matches the exact stored org UUID.
+                if (membership != null && db.confirmExistingCloudLink(membership.first)) {
+                    cloudLinked = true
+                    role = membership.second
+                    employees = if (role in setOf("OWNER", "MANAGER")) BaqalatiCloud.employees(active) else emptyList()
+                    "تم التحقق من ارتباط هذه القاعدة بالمنشأة السحابية"
+                } else {
+                    "الحساب مسجل. أكمل ربط هذه القاعدة أو إنشاء منشأة جديدة."
+                }
+            } else {
+                val activeMembership = membership ?: error("الحساب غير مرتبط بمنشأة نشطة")
+                require(SyncEntityPolicy.isSameOrganization(orgUuid, activeMembership.first)) {
+                    "الحساب الحالي لا يطابق المنشأة المرتبطة بهذه القاعدة المحلية"
+                }
+                role = activeMembership.second
+                employees = if (role in setOf("OWNER", "MANAGER")) BaqalatiCloud.employees(active) else emptyList()
+                "تم تحديث بيانات المنشأة والموظفين"
             }
-            role = membership.second
-            employees = if (role in setOf("OWNER", "MANAGER")) BaqalatiCloud.employees(active) else emptyList()
-            "تم تحديث بيانات المنشأة والموظفين"
         }
     }
 
@@ -113,33 +128,39 @@ internal fun CloudAccountScreen(db: BaqalatiDatabase, onMessage: (String) -> Uni
                     ) { Icon(Icons.Default.Cloud, null); Spacer(Modifier.width(8.dp)); Text("تسجيل الدخول") }
                 } else {
                     Text("الحساب: ${session!!.username}", fontWeight = FontWeight.SemiBold)
-                    Text(if (orgUuid.isBlank()) "هذا الحساب لم يُربط بهذه القاعدة المحلية بعد." else "معرّف المنشأة: $orgUuid")
-                    if (orgUuid.isBlank()) {
+                    Text(if (!cloudLinked) "هذه القاعدة المحلية غير مرتبطة سحابياً بعد. المعرّف المحلي المؤقت لا يعني أنها مرتبطة بمنشأة." else "معرّف المنشأة: $orgUuid")
+                    if (!cloudLinked) {
                         OutlinedTextField(organizationName, { organizationName = it }, label = { Text("اسم المنشأة (للمالك الجديد)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                         Button(onClick = {
                             runCloud {
                                 val current = BaqalatiCloud.activeSession(context) ?: error("سجّل الدخول مجدداً")
                                 val membership = BaqalatiCloud.findMembership(current)
+                                val alreadySameOrg = membership != null && SyncEntityPolicy.isSameOrganization(orgUuid, membership.first)
                                 val isNewOrganization = membership == null
                                 val organization = if (!isNewOrganization) membership!!.first else {
                                     require(organizationName.isNotBlank()) { "أدخل اسم المنشأة لإنشائها بحساب المالك" }
                                     BaqalatiCloud.createOrganization(current, organizationName)
                                 }
-                                // Joining an existing organization must start with a clean local ledger.
-                                // Never upload a second phone's unrelated local records as initial snapshots.
-                                if (!isNewOrganization) {
+                                // A different existing org may only be joined from a clean ledger.
+                                // The exact same org is a legacy-link recovery, not a new join.
+                                if (!isNewOrganization && !alreadySameOrg) {
                                     require(!db.hasLocalBusinessData()) {
-                                        "هذه القاعدة تحتوي بيانات محاسبية محلية. لحماية الأرصدة ومنع دمج سجلات مكررة، اربط المنشأة من هاتف بقاعدة فارغة أو أنشئ نسخة احتياطية واطلب آلية ترحيل قبل المتابعة."
+                                        "هذه القاعدة تحتوي بيانات محاسبية محلية. لحماية الأرصدة ومنع دمج سجلات مكررة، اربط المنشأة من هاتف بقاعدة فارغة أو اطلب آلية ترحيل قبل المتابعة."
                                     }
                                 }
                                 BaqalatiCloud.registerDevice(current, db.deviceUuid(), "${Build.MANUFACTURER} ${Build.MODEL}")
-                                db.setOrganizationProfile(organization, organizationName)
+                                if (alreadySameOrg) {
+                                    require(db.confirmExistingCloudLink(organization)) { "تعذر تأكيد ارتباط المنشأة المحلية" }
+                                } else {
+                                    db.setOrganizationProfile(organization, organizationName)
+                                }
                                 // Only the device that creates the cloud organization seeds its local ledger.
                                 // Existing members must pull the organization's data before creating local snapshots.
                                 if (isNewOrganization) db.seedInitialSyncOutbox()
                                 BaqalatiSyncWorker.schedule(context)
                                 BaqalatiSyncWorker.runNow(context)
                                 orgUuid = organization
+                                cloudLinked = true
                                 role = membership?.second ?: "OWNER"
                                 employees = if (role in setOf("OWNER", "MANAGER")) BaqalatiCloud.employees(current) else emptyList()
                                 "تم ربط الهاتف بالمنشأة بنجاح. الدور: ${role.ifBlank { "عضو" }}"
@@ -158,7 +179,7 @@ internal fun CloudAccountScreen(db: BaqalatiDatabase, onMessage: (String) -> Uni
                             Icon(Icons.Default.CloudDone, null); Spacer(Modifier.width(8.dp)); Text("مزامنة الآن")
                         }
                     }
-                    if (role in setOf("OWNER", "MANAGER") && orgUuid.isNotBlank()) {
+                    if (cloudLinked && role in setOf("OWNER", "MANAGER")) {
                         HorizontalDivider()
                         Text("الموظفون والصلاحيات", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Text("تُطبّق الأدوار على الخادم؛ المدير لا يستطيع إدارة مالك المنشأة أو مدير آخر.", style = MaterialTheme.typography.bodySmall)

@@ -26,8 +26,8 @@ android {
         applicationId = "com.baqalati.accounting"
         minSdk = 24
         targetSdk = 35
-        versionCode = 18
-        versionName = "0.9.5-alpha"
+        versionCode = 19
+        versionName = "0.9.6-alpha"
         buildConfigField("String", "SUPABASE_ANON_KEY", "\"$escapedSupabaseAnonKey\"")
     }
 

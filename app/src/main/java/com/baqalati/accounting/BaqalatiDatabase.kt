@@ -9,7 +9,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
-internal const val BAQALATI_DATABASE_VERSION = 14
+internal const val BAQALATI_DATABASE_VERSION = 15
 
 class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.db", null, BAQALATI_DATABASE_VERSION) {
     override fun onCreate(db: SQLiteDatabase) {
@@ -144,6 +144,22 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
             installSyncPayloadInfrastructure(db)
             repairOpeningBalanceSyncRefs(db)
         }
+        if (oldVersion < 15) {
+            // Explicitly distinguish a local placeholder identity from a confirmed cloud link.
+            val organizationColumns = mutableSetOf<String>()
+            db.rawQuery("PRAGMA table_info(organization_profile)", null).use { c ->
+                while (c.moveToNext()) organizationColumns += c.getString(c.getColumnIndexOrThrow("name"))
+            }
+            if ("cloud_linked" !in organizationColumns) {
+                db.execSQL("ALTER TABLE organization_profile ADD COLUMN cloud_linked INTEGER NOT NULL DEFAULT 0")
+            }
+            // A store name alone is not evidence of a cloud link.
+            db.execSQL("""UPDATE organization_profile SET cloud_linked=1
+                WHERE id=1 AND (EXISTS(SELECT 1 FROM sync_outbox WHERE status='SENT')
+                    OR EXISTS(SELECT 1 FROM sync_entity_versions)
+                    OR EXISTS(SELECT 1 FROM sync_inbox)
+                    OR EXISTS(SELECT 1 FROM sync_runtime WHERE pull_cursor>0 OR last_sync_at<>''))""")
+        }
     }
 
     private fun repairOpeningBalanceSyncRefs(db: SQLiteDatabase) {
@@ -175,7 +191,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
      * authenticated sync client; this table is a durable transactional outbox, not a server.
      */
     private fun installSyncInfrastructure(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE IF NOT EXISTS organization_profile(id INTEGER PRIMARY KEY CHECK(id=1), organization_uuid TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS organization_profile(id INTEGER PRIMARY KEY CHECK(id=1), organization_uuid TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, cloud_linked INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE IF NOT EXISTS sync_installation(id INTEGER PRIMARY KEY CHECK(id=1), device_uuid TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS sync_outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, event_uuid TEXT NOT NULL UNIQUE, entity_table TEXT NOT NULL, entity_uuid TEXT NOT NULL, operation TEXT NOT NULL CHECK(operation IN ('INSERT','UPDATE','DELETE')), created_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING','SENT','FAILED')), attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '')")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_sync_outbox_pending ON sync_outbox(status,id)")
@@ -457,11 +473,47 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
     /** Stores the cloud organization identity used by local outbox triggers. */
     fun setOrganizationProfile(organizationUuid: String, name: String) {
         require(organizationUuid.matches(Regex("^[0-9a-fA-F-]{36}$"))) { "معرّف المنشأة غير صالح" }
-        writableDatabase.execSQL(
-            "UPDATE organization_profile SET organization_uuid=?, name=? WHERE id=1",
-            arrayOf(organizationUuid.lowercase(Locale.US), name.trim())
-        )
+        val target = organizationUuid.lowercase(Locale.US)
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            var previous = ""
+            var linked = false
+            db.rawQuery("SELECT organization_uuid,cloud_linked FROM organization_profile WHERE id=1", null).use { c ->
+                if (c.moveToFirst()) { previous = c.getString(0); linked = c.getInt(1) == 1 }
+            }
+            require(!linked || previous.equals(target, ignoreCase = true)) {
+                "هذه القاعدة مرتبطة سحابياً بمنشأة أخرى؛ لن ننقل أحداثها إلى منشأة مختلفة"
+            }
+            if (!linked && previous.isNotBlank() && !previous.equals(target, ignoreCase = true)) {
+                // Only re-tag unsent events from the local placeholder. Sent history is immutable.
+                db.execSQL("UPDATE sync_outbox SET organization_uuid=? WHERE organization_uuid=? AND status IN ('PENDING','FAILED')",
+                    arrayOf(target, previous))
+            }
+            db.execSQL("UPDATE organization_profile SET organization_uuid=?,name=?,cloud_linked=1 WHERE id=1",
+                arrayOf(target, name.trim()))
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
     }
+
+    /** Marks a legacy installation linked only after the signed-in account proves the exact same org. */
+    fun confirmExistingCloudLink(organizationUuid: String): Boolean {
+        val db = writableDatabase
+        var matched = false
+        db.beginTransaction()
+        try {
+            db.rawQuery("SELECT organization_uuid FROM organization_profile WHERE id=1", null).use { c ->
+                matched = c.moveToFirst() && c.getString(0).equals(organizationUuid, ignoreCase = true)
+            }
+            if (matched) db.execSQL("UPDATE organization_profile SET cloud_linked=1 WHERE id=1")
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        return matched
+    }
+
+    fun isCloudLinked(): Boolean = readableDatabase.rawQuery(
+        "SELECT cloud_linked FROM organization_profile WHERE id=1", null
+    ).use { it.moveToFirst() && it.getInt(0) == 1 }
 
     /**
      * Existing cloud organizations may only be joined from an empty local ledger.
@@ -474,9 +526,17 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
             "expenses", "party_balances", "annual_closings", "annual_opening_balances"
         )
         val db = readableDatabase
-        return tables.any { table ->
+        val accountingRowsExist = tables.any { table ->
             db.rawQuery("SELECT 1 FROM `$table` LIMIT 1", null).use { it.moveToFirst() }
         }
+        if (accountingRowsExist) return true
+        val customCurrency = db.rawQuery("""SELECT 1 FROM currencies
+            WHERE (code='YER' AND (name<>'ريال يمني' OR ABS(rate_to_yer-1)>0.000001 OR active<>1))
+               OR (code='SAR' AND (name<>'ريال سعودي' OR ABS(rate_to_yer-140)>0.000001 OR active<>1))
+               OR (code='USD' AND (name<>'دولار أمريكي' OR ABS(rate_to_yer-530)>0.000001 OR active<>1))
+            LIMIT 1""", null).use { it.moveToFirst() }
+        if (customCurrency) return true
+        return db.rawQuery("SELECT 1 FROM cash_accounts WHERE ABS(balance)>0.000001 LIMIT 1", null).use { it.moveToFirst() }
     }
 
     fun pendingSyncCount(): Int = readableDatabase.rawQuery(

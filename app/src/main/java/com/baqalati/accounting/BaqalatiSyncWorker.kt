@@ -26,7 +26,7 @@ class BaqalatiSyncWorker(context: Context, params: WorkerParameters) : Worker(co
             val session = BaqalatiCloud.activeSession(applicationContext) ?: return Result.success()
             val org = db.organizationUuid()
             val device = db.deviceUuid()
-            if (org.isBlank() || device.isBlank()) return Result.success()
+            if (org.isBlank() || device.isBlank() || !db.isCloudLinked()) return Result.success()
             val membership = BaqalatiCloud.findMembership(session)
             if (!SyncEntityPolicy.isSameOrganization(org, membership?.first)) {
                 val reason = if (membership == null) "ACTIVE_MEMBERSHIP_REQUIRED" else "LOCAL_CLOUD_ORGANIZATION_MISMATCH"
@@ -41,10 +41,12 @@ class BaqalatiSyncWorker(context: Context, params: WorkerParameters) : Worker(co
                 ON v.entity_table=o.entity_table AND v.entity_uuid=o.entity_uuid
                 WHERE o.status IN ('PENDING','FAILED') AND o.organization_uuid=?
                 AND NOT EXISTS (SELECT 1 FROM sync_conflicts c WHERE c.entity_table=o.entity_table AND c.entity_uuid=o.entity_uuid AND c.resolution='OPEN')
-                AND o.id=(SELECT MAX(x.id) FROM sync_outbox x WHERE x.entity_table=o.entity_table AND x.entity_uuid=o.entity_uuid AND x.status IN ('PENDING','FAILED'))
+                AND o.id=(SELECT MIN(x.id) FROM sync_outbox x
+                    WHERE x.entity_table=o.entity_table AND x.entity_uuid=o.entity_uuid
+                      AND x.organization_uuid=o.organization_uuid AND x.status IN ('PENDING','FAILED'))
                 ORDER BY o.id LIMIT 50""", arrayOf(org)).use { c ->
                 while (c.moveToNext()) {
-                    val p = Pending(c.getLong(0),c.getString(1),c.getString(2),c.getString(3),c.getString(4),c.getString(5),c.getLong(6))
+                    val p = Pending(c.getLong(0),c.getString(1),c.getString(2),c.getString(3),c.getString(4),c.getString(5),c.getLong(6),c.getString(7) ?: "")
                     selected += p
                 }
             }
@@ -52,7 +54,7 @@ class BaqalatiSyncWorker(context: Context, params: WorkerParameters) : Worker(co
                 val events = JSONArray()
                 batch.forEach { p ->
                     events.put(JSONObject().put("event_uuid",p.event).put("entity_table",p.table).put("entity_uuid",p.uuid)
-                        .put("operation",p.operation).put("payload",JSONObject(p.payload)).put("base_version",p.baseVersion).put("device_uuid",device))
+                        .put("operation",p.operation).put("payload",JSONObject(p.payload)).put("base_version",p.baseVersion).put("device_uuid",p.deviceUuid.ifBlank { device }))
                 }
                 val result = try {
                     BaqalatiCloud.pushSyncEvents(session, events)
@@ -62,33 +64,38 @@ class BaqalatiSyncWorker(context: Context, params: WorkerParameters) : Worker(co
                     writable.beginTransaction()
                     try {
                         batch.forEach { p ->
-                            writable.execSQL("UPDATE sync_outbox SET status='FAILED',attempts=attempts+1,last_error='ENTITY_PERMISSION_DENIED' WHERE id=? AND status IN ('PENDING','FAILED')", arrayOf(p.id))
+                            writable.execSQL("UPDATE sync_outbox SET status='FAILED',attempts=attempts+1,last_error='ENTITY_PERMISSION_DENIED' WHERE id=? AND organization_uuid=? AND status IN ('PENDING','FAILED')", arrayOf(p.id,org))
                         }
                         writable.setTransactionSuccessful()
                     } finally { writable.endTransaction() }
                     continue
                 }
                 val accepted = result.optJSONArray("accepted") ?: JSONArray()
+                val acceptedVersions = result.optJSONObject("accepted_versions")
                 val conflicts = result.optJSONArray("conflicts") ?: JSONArray()
                 val writable = db.writableDatabase
                 writable.beginTransaction()
                 try {
                     for (p in batch) {
                         val ok = (0 until accepted.length()).any { accepted.optString(it) == p.event }
+                        val ackVersion = acceptedVersions?.optLong(p.event, -1L) ?: -1L
                         val conflict = (0 until conflicts.length()).map { conflicts.optJSONObject(it) }.firstOrNull { it?.optString("event_uuid") == p.event }
                         when {
+                            ok && ackVersion > 0L -> {
+                                writable.execSQL("UPDATE sync_outbox SET status='SENT',attempts=attempts+1,last_error='' WHERE entity_table=? AND entity_uuid=? AND organization_uuid=? AND id<=? AND status IN ('PENDING','FAILED')", arrayOf(p.table,p.uuid,org,p.id))
+                                writable.execSQL("INSERT INTO sync_entity_versions(entity_table,entity_uuid,version) VALUES(?,?,?) ON CONFLICT(entity_table,entity_uuid) DO UPDATE SET version=MAX(sync_entity_versions.version,excluded.version)", arrayOf(p.table,p.uuid,ackVersion))
+                            }
                             ok -> {
-                                writable.execSQL("UPDATE sync_outbox SET status='SENT',attempts=attempts+1,last_error='' WHERE entity_table=? AND entity_uuid=? AND id<=? AND status IN ('PENDING','FAILED')", arrayOf(p.table,p.uuid,p.id))
-                                writable.execSQL("INSERT INTO sync_entity_versions(entity_table,entity_uuid,version) VALUES(?,?,?) ON CONFLICT(entity_table,entity_uuid) DO UPDATE SET version=excluded.version", arrayOf(p.table,p.uuid,p.baseVersion+1))
+                                writable.execSQL("UPDATE sync_outbox SET last_error='SERVER_ACK_VERSION_MISSING' WHERE id=? AND organization_uuid=? AND status IN ('PENDING','FAILED')", arrayOf(p.id,org))
                             }
                             conflict != null -> {
-                                writable.execSQL("UPDATE sync_outbox SET status='FAILED',attempts=attempts+1,last_error=? WHERE entity_table=? AND entity_uuid=? AND id<=? AND status IN ('PENDING','FAILED')", arrayOf("CONFLICT_REMOTE_VERSION_${conflict.optLong("expected_version")}",p.table,p.uuid,p.id))
+                                writable.execSQL("UPDATE sync_outbox SET status='FAILED',attempts=attempts+1,last_error=? WHERE entity_table=? AND entity_uuid=? AND organization_uuid=? AND id<=? AND status IN ('PENDING','FAILED')", arrayOf("CONFLICT_REMOTE_VERSION_${conflict.optLong("expected_version")}",p.table,p.uuid,org,p.id))
                                 writable.execSQL("""INSERT INTO sync_conflicts(entity_table,entity_uuid,local_payload,remote_payload,detected_at,resolution)
                                     SELECT ?,?,?,?,datetime('now'),'OPEN'
                                     WHERE NOT EXISTS(SELECT 1 FROM sync_conflicts WHERE entity_table=? AND entity_uuid=? AND resolution='OPEN')""",
                                     arrayOf(p.table,p.uuid,p.payload,conflict.toString(),p.table,p.uuid))
                             }
-                            else -> writable.execSQL("UPDATE sync_outbox SET last_error='SERVER_DID_NOT_ACKNOWLEDGE_EVENT' WHERE id=? AND status IN ('PENDING','FAILED')", arrayOf(p.id))
+                            else -> writable.execSQL("UPDATE sync_outbox SET last_error='SERVER_DID_NOT_ACKNOWLEDGE_EVENT' WHERE id=? AND organization_uuid=? AND status IN ('PENDING','FAILED')", arrayOf(p.id,org))
                         }
                     }
                     writable.setTransactionSuccessful()
@@ -116,7 +123,7 @@ class BaqalatiSyncWorker(context: Context, params: WorkerParameters) : Worker(co
             if (runAttemptCount < 5) Result.retry() else Result.failure()
         }
     }
-    private data class Pending(val id:Long,val event:String,val table:String,val uuid:String,val operation:String,val payload:String,val baseVersion:Long)
+    private data class Pending(val id:Long,val event:String,val table:String,val uuid:String,val operation:String,val payload:String,val baseVersion:Long,val deviceUuid:String)
 
     companion object {
         private const val UNIQUE = "baqalati-cloud-sync"
