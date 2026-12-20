@@ -58,4 +58,12 @@ class CloudOrganizationLinkTest {
         helper.writableDatabase.execSQL("UPDATE currencies SET rate_to_yer=999 WHERE code='USD'")
         assertTrue(helper.hasLocalBusinessData())
     }
+
+    @Test fun additionalCustomCurrencyPreventsJoiningAnExistingOrganization() {
+        assertFalse(helper.hasLocalBusinessData())
+        helper.writableDatabase.execSQL(
+            "INSERT INTO currencies(code,name,rate_to_yer,active) VALUES('EUR','يورو',600,1)"
+        )
+        assertTrue(helper.hasLocalBusinessData())
+    }
 }

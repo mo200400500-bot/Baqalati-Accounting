@@ -531,7 +531,8 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         }
         if (accountingRowsExist) return true
         val customCurrency = db.rawQuery("""SELECT 1 FROM currencies
-            WHERE (code='YER' AND (name<>'ريال يمني' OR ABS(rate_to_yer-1)>0.000001 OR active<>1))
+            WHERE code NOT IN ('YER','SAR','USD')
+               OR (code='YER' AND (name<>'ريال يمني' OR ABS(rate_to_yer-1)>0.000001 OR active<>1))
                OR (code='SAR' AND (name<>'ريال سعودي' OR ABS(rate_to_yer-140)>0.000001 OR active<>1))
                OR (code='USD' AND (name<>'دولار أمريكي' OR ABS(rate_to_yer-530)>0.000001 OR active<>1))
             LIMIT 1""", null).use { it.moveToFirst() }
