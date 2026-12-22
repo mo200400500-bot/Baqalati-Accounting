@@ -25,6 +25,8 @@ class BackupRestoreValidationTest {
     @Before fun setUp() {
         context = ApplicationProvider.getApplicationContext()
         context.deleteDatabase("baqalati.db")
+        File(context.getDatabasePath("baqalati.db").parentFile, "baqalati.db.previous").delete()
+        File(context.getDatabasePath("baqalati.db").parentFile, "baqalati.db.restore").delete()
         helper = BaqalatiDatabase(context)
         helper.writableDatabase.execSQL("INSERT INTO products(name,sku) VALUES('بيانات أصلية','ORIGINAL')")
     }
@@ -46,6 +48,56 @@ class BackupRestoreValidationTest {
         assertEquals("بيانات أصلية", helper.readableDatabase.rawQuery(
             "SELECT name FROM products WHERE sku='ORIGINAL'", null
         ).use { cursor -> cursor.moveToFirst(); cursor.getString(0) })
+    }
+
+    @Test fun missingRequiredInvoiceItemColumnRejectsRestoreWithoutTouchingLiveDatabase() {
+        val archiveDatabase = copyLiveDatabase("invalid-missing-invoice-item-column.db")
+        val invalidDb = SQLiteDatabase.openDatabase(archiveDatabase.absolutePath, null, SQLiteDatabase.OPEN_READWRITE)
+        try {
+            invalidDb.execSQL("ALTER TABLE invoice_items RENAME TO invoice_items_with_total")
+            invalidDb.execSQL(
+                "CREATE TABLE invoice_items(id INTEGER PRIMARY KEY AUTOINCREMENT,invoice_id INTEGER NOT NULL,product_id INTEGER NOT NULL,unit_name TEXT NOT NULL DEFAULT '',qty REAL NOT NULL,unit_price REAL NOT NULL,cost_total REAL NOT NULL,FOREIGN KEY(invoice_id) REFERENCES invoices(id),FOREIGN KEY(product_id) REFERENCES products(id))"
+            )
+            invalidDb.execSQL(
+                "INSERT INTO invoice_items(id,invoice_id,product_id,unit_name,qty,unit_price,cost_total) SELECT id,invoice_id,product_id,unit_name,qty,unit_price,cost_total FROM invoice_items_with_total"
+            )
+            invalidDb.execSQL("DROP TABLE invoice_items_with_total")
+        } finally { invalidDb.close() }
+        val archive = zipDatabase(archiveDatabase, "invalid-missing-invoice-item-column.zip")
+
+        assertThrows(IllegalStateException::class.java) {
+            BackupRestore.restore(context, helper, Uri.fromFile(archive))
+        }
+        assertOriginalDatabaseIsIntact()
+    }
+
+    @Test fun corruptDatabaseArchiveIsRejectedWithoutTouchingLiveDatabase() {
+        val corruptDatabase = File(context.cacheDir, "corrupt-backup.db").apply {
+            writeText("not a SQLite database")
+        }
+        val archive = zipDatabase(corruptDatabase, "corrupt-backup.zip")
+
+        assertThrows(RuntimeException::class.java) {
+            BackupRestore.restore(context, helper, Uri.fromFile(archive))
+        }
+        assertOriginalDatabaseIsIntact()
+    }
+
+    @Test fun failedReplacementPreservesLiveDatabaseAndExistingRecoveryFile() {
+        val archiveDatabase = copyLiveDatabase("valid-replacement-blocked.db")
+        val archive = zipDatabase(archiveDatabase, "valid-replacement-blocked.zip")
+        val previousDb = File(context.getDatabasePath("baqalati.db").parentFile, "baqalati.db.previous")
+        previousDb.writeText("recovery data")
+
+        try {
+            assertThrows(IllegalStateException::class.java) {
+                BackupRestore.restore(context, helper, Uri.fromFile(archive))
+            }
+            assertOriginalDatabaseIsIntact()
+            assertEquals("recovery data", previousDb.readText())
+        } finally {
+            previousDb.delete()
+        }
     }
 
     @Test fun supportedLegacyDatabaseIsMigratedOnDisposableCopyWithoutChangingSource() {
@@ -115,6 +167,12 @@ class BackupRestoreValidationTest {
         helper = BaqalatiDatabase(context)
         helper.writableDatabase
         return target
+    }
+
+    private fun assertOriginalDatabaseIsIntact() {
+        assertEquals(1, helper.readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM products WHERE sku='ORIGINAL'", null
+        ).use { cursor -> cursor.moveToFirst(); cursor.getInt(0) })
     }
 
     private fun zipDatabase(database: File, name: String): File {

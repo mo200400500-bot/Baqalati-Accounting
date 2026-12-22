@@ -58,10 +58,19 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
         db.setForeignKeyConstraintsEnabled(true)
     }
 
+    private fun addColumnIfMissing(db: SQLiteDatabase, table: String, column: String, definition: String) {
+        val columns = db.rawQuery("PRAGMA table_info(`$table`)", null).use { cursor ->
+            buildSet {
+                while (cursor.moveToNext()) add(cursor.getString(cursor.getColumnIndexOrThrow("name")))
+            }
+        }
+        if (column !in columns) db.execSQL("ALTER TABLE `$table` ADD COLUMN `$column` $definition")
+    }
+
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
-            runCatching { db.execSQL("ALTER TABLE cash_entries ADD COLUMN party_id INTEGER") }
-            runCatching { db.execSQL("ALTER TABLE cash_entries ADD COLUMN party_type TEXT") }
+            addColumnIfMissing(db, "cash_entries", "party_id", "INTEGER")
+            addColumnIfMissing(db, "cash_entries", "party_type", "TEXT")
             db.execSQL("""
                 UPDATE cash_entries
                 SET party_id = (SELECT i.party_id FROM invoices i WHERE i.id = cash_entries.source_id),
@@ -93,8 +102,8 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(created_at)")
         }
         if (oldVersion < 5) {
-            runCatching { db.execSQL("ALTER TABLE products ADD COLUMN category TEXT NOT NULL DEFAULT 'عام'") }
-            runCatching { db.execSQL("ALTER TABLE invoice_items ADD COLUMN unit_name TEXT NOT NULL DEFAULT ''") }
+            addColumnIfMissing(db, "products", "category", "TEXT NOT NULL DEFAULT 'عام'")
+            addColumnIfMissing(db, "invoice_items", "unit_name", "TEXT NOT NULL DEFAULT ''")
             db.execSQL("CREATE TABLE IF NOT EXISTS product_units(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id INTEGER NOT NULL,unit_name TEXT NOT NULL,factor REAL NOT NULL DEFAULT 1,price REAL NOT NULL DEFAULT 0,barcode TEXT NOT NULL DEFAULT '',FOREIGN KEY(product_id) REFERENCES products(id))")
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_product_units_pid ON product_units(product_id)")
         }
@@ -106,15 +115,17 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
             db.execSQL("CREATE TABLE IF NOT EXISTS party_balances(party_id INTEGER NOT NULL,currency_code TEXT NOT NULL,balance REAL NOT NULL DEFAULT 0,PRIMARY KEY(party_id,currency_code),FOREIGN KEY(party_id) REFERENCES parties(id) ON DELETE CASCADE)")
             db.execSQL("INSERT OR IGNORE INTO party_balances(party_id,currency_code,balance) SELECT id,'YER',balance FROM parties")
             listOf(
-                "ALTER TABLE invoices ADD COLUMN currency_code TEXT NOT NULL DEFAULT 'YER'",
-                "ALTER TABLE invoices ADD COLUMN exchange_rate REAL NOT NULL DEFAULT 1",
-                "ALTER TABLE cash_entries ADD COLUMN currency_code TEXT NOT NULL DEFAULT 'YER'",
-                "ALTER TABLE cash_entries ADD COLUMN exchange_rate REAL NOT NULL DEFAULT 1",
-                "ALTER TABLE journal_entries ADD COLUMN currency_code TEXT NOT NULL DEFAULT 'YER'",
-                "ALTER TABLE journal_entries ADD COLUMN exchange_rate REAL NOT NULL DEFAULT 1",
-                "ALTER TABLE expenses ADD COLUMN currency_code TEXT NOT NULL DEFAULT 'YER'",
-                "ALTER TABLE expenses ADD COLUMN exchange_rate REAL NOT NULL DEFAULT 1"
-            ).forEach { sql -> runCatching { db.execSQL(sql) } }
+                Triple("invoices", "currency_code", "TEXT NOT NULL DEFAULT 'YER'"),
+                Triple("invoices", "exchange_rate", "REAL NOT NULL DEFAULT 1"),
+                Triple("cash_entries", "currency_code", "TEXT NOT NULL DEFAULT 'YER'"),
+                Triple("cash_entries", "exchange_rate", "REAL NOT NULL DEFAULT 1"),
+                Triple("journal_entries", "currency_code", "TEXT NOT NULL DEFAULT 'YER'"),
+                Triple("journal_entries", "exchange_rate", "REAL NOT NULL DEFAULT 1"),
+                Triple("expenses", "currency_code", "TEXT NOT NULL DEFAULT 'YER'"),
+                Triple("expenses", "exchange_rate", "REAL NOT NULL DEFAULT 1")
+            ).forEach { (table, column, definition) ->
+                addColumnIfMissing(db, table, column, definition)
+            }
             db.execSQL("UPDATE cash_accounts SET balance=(SELECT COALESCE(SUM(CASE WHEN type='IN' THEN amount ELSE -amount END),0) FROM cash_entries WHERE currency_code='YER') WHERE currency_code='YER'")
         }
         if (oldVersion < 7) {
