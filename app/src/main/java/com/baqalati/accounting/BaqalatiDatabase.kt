@@ -1323,7 +1323,7 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
                     )
                 }
                 val unitCost = p.oldCost * line.unitFactor
-                require(baseQty.isFinite() && unitCost.isFinite()) { "قيمة أو كمية أحد الأصناف خارج النطاق الحسابي" }
+                require(p.baseQty.isFinite() && unitCost.isFinite()) { "قيمة أو كمية أحد الأصناف خارج النطاق الحسابي" }
                 if (type == "SALE" && (line.unitPrice * exchangeRate) + 0.000001 < unitCost) {
                     error("مرفوض: لا يمكن بيع (${p.name}) بسعر (${String.format(Locale.US, "%,.2f", line.unitPrice)}) أقل من سعر التكلفة (${String.format(Locale.US, "%,.2f", unitCost / exchangeRate)})")
                 }
