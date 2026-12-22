@@ -29,7 +29,7 @@ class BaqalatiSyncWorker(context: Context, params: WorkerParameters) : Worker(co
             val device = db.deviceUuid()
             if (org.isBlank() || device.isBlank() || !db.isCloudLinked()) return Result.success()
             val membership = BaqalatiCloud.findMembership(session)
-            if (!SyncEntityPolicy.isSameOrganization(org, membership?.first)) {
+            if (membership == null || !SyncEntityPolicy.isSameOrganization(org, membership.first)) {
                 val reason = if (membership == null) "ACTIVE_MEMBERSHIP_REQUIRED" else "LOCAL_CLOUD_ORGANIZATION_MISMATCH"
                 db.writableDatabase.execSQL("UPDATE sync_runtime SET last_error=? WHERE id=1", arrayOf(reason))
                 return Result.success()
