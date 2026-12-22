@@ -54,6 +54,55 @@ class CurrencyManagementTest {
         assertEquals(0.75, helper.cashBalancesByCurrency()["EUR"] ?: 0.0, 0.0001)
     }
 
+    @Test fun foreignCurrencyCogsRemainInBaseCurrencyAndExpensesAreCountedOnce() {
+        helper.addCurrency("EUR", "يورو", 600.0)
+        helper.addProduct("صنف محاسبي", "EUR-ACCOUNTING", "حبة", 100.0, 150.0, 5.0, 0.0)
+        val productId = helper.readableDatabase.rawQuery(
+            "SELECT id FROM products WHERE sku='EUR-ACCOUNTING'", null
+        ).use { cursor -> cursor.moveToFirst(); cursor.getLong(0) }
+
+        helper.createMultiItemInvoice(
+            type = "SALE",
+            partyId = null,
+            lines = listOf(InvoiceDraftLine(productId, "صنف محاسبي", "حبة", 1.0, 1.0, 1.0)),
+            paid = 1.0,
+            currencyCode = "EUR",
+            exchangeRate = 600.0
+        )
+        helper.addExpense("مصروف يورو", "مصروفات عامة", 0.5, currencyCode = "EUR", exchangeRate = 600.0)
+
+        val cogsDebit = helper.readableDatabase.rawQuery(
+            "SELECT debit FROM journal_entries WHERE account='COST_OF_GOODS_SOLD'", null
+        ).use { cursor -> cursor.moveToFirst(); cursor.getDouble(0) }
+        val report = helper.report("0001-01-01", "9999-12-31")
+        assertEquals(100.0, cogsDebit, 0.0001)
+        assertEquals(100.0, report.costOfSales, 0.0001)
+        assertEquals(300.0, report.expenses, 0.0001)
+        assertEquals(200.0, report.netProfit, 0.0001)
+        assertEquals(report.journalDebits, report.journalCredits, 0.0001)
+    }
+
+    @Test fun invoiceUnitFactorMustMatchTheProductUnitCatalog() {
+        helper.addProduct(
+            "صنف بوحدات", "UNIT-FACTOR", "حبة", 10.0, 20.0, 24.0, 0.0,
+            extraUnits = listOf(ProductUnitDraft("كرتون", 12.0, 240.0))
+        )
+        val productId = helper.readableDatabase.rawQuery(
+            "SELECT id FROM products WHERE sku='UNIT-FACTOR'", null
+        ).use { cursor -> cursor.moveToFirst(); cursor.getLong(0) }
+
+        assertThrows(IllegalArgumentException::class.java) {
+            helper.createMultiItemInvoice(
+                type = "SALE",
+                partyId = null,
+                lines = listOf(InvoiceDraftLine(productId, "صنف بوحدات", "كرتون", 1.0, 240.0, 1.0)),
+                paid = 240.0
+            )
+        }
+        assertEquals(0, helper.invoices().size)
+        assertEquals(24.0, helper.products().single().qty, 0.0001)
+    }
+
     @Test fun inactiveCurrencyCannotBeUsedForNewTransactions() {
         helper.addCurrency("KWD", "دينار كويتي", 1700.0)
         helper.setCurrencyActive("KWD", false)

@@ -2073,6 +2073,8 @@ private fun DashboardScreen(
                 Triple("قيمة المخزون", money(summary.stockValue), Color(0xFF0F766E)),
                 Triple("إجمالي كميات المخزون", qtyText(summary.totalStockQty), Color(0xFF0369A1)),
                 Triple("كمية مبيعات الآجل اليوم", qtyText(summary.todayCreditSalesQty), AmberAccent),
+                Triple("مصروفات اليوم", money(summary.todayExpenses), AmberAccent),
+                Triple("صافي ربح اليوم", money(summary.todayNetProfit), if (summary.todayNetProfit >= 0.0) EmeraldPrimary else DangerRed),
                 Triple("ديون العملاء", money(summary.customerDebt), AmberAccent),
                 Triple("ديون الموردين", money(summary.supplierDebt), Color(0xFF7C3AED)),
                 Triple("أصناف منخفضة المخزون", summary.lowStock.toString(), if (summary.lowStock > 0) DangerRed else EmeraldPrimary)
@@ -2215,6 +2217,18 @@ private fun DashboardScreen(
                         text = inv.product,
                         style = MaterialTheme.typography.bodyMedium,
                         color = InkDark
+                    )
+                    val remaining = (inv.total - inv.paid).coerceAtLeast(0.0)
+                    val paymentStatus = when {
+                        remaining <= 0.000001 -> "مدفوعة بالكامل"
+                        inv.paid > 0.000001 -> "مدفوعة جزئياً • المتبقي: ${formatInvoiceTotalWithCurrency(remaining, inv.currencyCode)}"
+                        else -> "غير مدفوعة • المستحق: ${formatInvoiceTotalWithCurrency(remaining, inv.currencyCode)}"
+                    }
+                    Text(
+                        text = "حالة الدفع: $paymentStatus",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (remaining <= 0.000001) EmeraldPrimary else AmberAccent
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
