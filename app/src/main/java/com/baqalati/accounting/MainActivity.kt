@@ -570,15 +570,17 @@ private fun MainActivityCenteredErrorDialog(
 }
 
 private fun currencyLabel(code: String): String = when (code) {
+    "YER" -> "ريال يمني"
     "SAR" -> "ريال سعودي"
     "USD" -> "دولار أمريكي"
-    else -> "ريال يمني"
+    else -> code
 }
 
 private fun currencyShortLabel(code: String): String = when (code) {
+    "YER" -> "ر.ي"
     "SAR" -> "ر.س"
     "USD" -> "$"
-    else -> "ر.ي"
+    else -> code
 }
 
 private fun isValidInvoiceDate(dateStr: String): Boolean {
@@ -1178,7 +1180,7 @@ private fun SettingActionCard(title: String, description: String, icon: ImageVec
 }
 
 @Composable
-private fun SettingsHubScreen(onStore: () -> Unit, onBackup: () -> Unit, onLicense: () -> Unit, onAnnual: () -> Unit, onCloud: () -> Unit) {
+private fun SettingsHubScreen(onStore: () -> Unit, onBackup: () -> Unit, onLicense: () -> Unit, onAnnual: () -> Unit, onCloud: () -> Unit, onCurrencies: () -> Unit) {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("مركز إعدادات التطبيق", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Text("إدارة هوية المتجر والنسخ الاحتياطي والترخيص والإقفال المالي من مكان واحد.", color = InkMuted)
@@ -1186,6 +1188,7 @@ private fun SettingsHubScreen(onStore: () -> Unit, onBackup: () -> Unit, onLicen
         SettingActionCard("النسخ الاحتياطي والاستعادة", "نسخ محلي وخارجي وجدولة يومية", Icons.Default.Backup, onBackup)
         SettingActionCard("ترخيص التطبيق", "معرّف الجهاز والتحقق من مفتاح RSA", Icons.Default.VerifiedUser, onLicense)
         SettingActionCard("الإقفال السنوي", "مراجعة الأرصدة وحفظ سجل السنة المالية", Icons.Default.EventAvailable, onAnnual)
+        SettingActionCard("العملات وأسعار الصرف", "إضافة عملات جديدة وتفعيلها وتحديث أسعار التحويل", Icons.Default.AttachMoney, onCurrencies)
         SettingActionCard("الحساب السحابي والموظفون", "تسجيل الدخول وربط المنشأة وهذا الجهاز", Icons.Default.Cloud, onCloud)
     }
 }
@@ -1243,7 +1246,8 @@ private fun BaqalatiApp(
         "backup" -> "النسخ الاحتياطي والاستعادة"
         "license" -> "ترخيص التطبيق"
         "annual" -> "الإقفال السنوي"
-        else -> "بقالة الجنوبي"
+        "currencies" -> "إدارة العملات وأسعار الصرف"
+        else -> "بقالتي"
     }
 
     val contentBody: @Composable (PaddingValues) -> Unit = { innerPadding ->
@@ -1387,8 +1391,10 @@ private fun BaqalatiApp(
                         onBackup = { screen = "backup" },
                         onLicense = { screen = "license" },
                         onAnnual = { screen = "annual" },
-                        onCloud = { screen = "cloud" }
+                        onCloud = { screen = "cloud" },
+                        onCurrencies = { screen = "currencies" }
                     )
+                    "currencies" -> CurrencySettingsScreen(db = db, refreshKey = refresh, onChanged = { msg -> refresh++; globalBannerMessage = msg })
                     "cloud" -> CloudAccountScreen(db = db, onMessage = { msg -> globalBannerMessage = msg })
                     "backup" -> BackupScreen(db = db, onSaved = { msg -> refresh++; globalBannerMessage = msg })
                     "license" -> LicenseScreen(onLicenseActivated = { globalBannerMessage = "تم تحديث حالة الترخيص"; refresh++ })
@@ -2389,6 +2395,7 @@ private fun PartiesScreen(
     onChanged: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val currencyOptions = remember(db, refreshKey) { db.currencies() }
     var partyType by remember { mutableStateOf("CUSTOMER") }
     var name by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
@@ -2447,8 +2454,9 @@ private fun PartiesScreen(
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("تسوية رصيد: ${target.name}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = EmeraldPrimary)
                     Text("الرصيد الإجمالي الحالي: ${money(target.balance)} ر.ي", style = MaterialTheme.typography.bodyMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("YER", "SAR", "USD").forEach { code ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                        currencyOptions.forEach { currency ->
+                            val code = currency.code
                             FilterChip(
                                 selected = settleCurrency == code,
                                 onClick = {
@@ -2714,6 +2722,7 @@ private fun InvoiceScreen(
     onDone: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val currencyOptions = remember(db) { db.currencies() }
     val parties = if (isSale) customers else suppliers
 
     var selectedParty by remember(isSale) { mutableStateOf<Party?>(null) }
@@ -2869,8 +2878,9 @@ private fun InvoiceScreen(
                     }
 
                     Text("عملة الفاتورة:", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("YER", "SAR", "USD").forEach { code ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                        currencyOptions.forEach { currency ->
+                            val code = currency.code
                             FilterChip(
                                 selected = invoiceCurrency == code,
                                 onClick = { invoiceCurrency = code },
@@ -3188,6 +3198,7 @@ private fun CashScreen(
     onChanged: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val currencyOptions = remember(db, refreshKey) { db.currencies() }
     var entryType by remember { mutableStateOf("IN") }
     var amountText by remember { mutableStateOf("") }
     var noteText by remember { mutableStateOf("") }
@@ -3252,14 +3263,15 @@ private fun CashScreen(
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("أرصدة الصندوق حسب العملة", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = AmberAccent)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        listOf("YER", "SAR", "USD").forEach { code ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                        currencyOptions.forEach { currency ->
+                            val code = currency.code
                             val bal = cashBalances[code] ?: 0.0
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = Color(0xFFFFFBEB),
                                 border = BorderStroke(1.dp, AmberAccent.copy(alpha = 0.25f)),
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.width(116.dp)
                             ) {
                                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(code, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = AmberAccent)
@@ -3296,8 +3308,9 @@ private fun CashScreen(
                         )
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("YER", "SAR", "USD").forEach { code ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                        currencyOptions.forEach { currency ->
+                            val code = currency.code
                             FilterChip(
                                 selected = currencyCode == code,
                                 onClick = { currencyCode = code },
@@ -3441,6 +3454,7 @@ private fun ExpensesScreen(
     refreshKey: Int,
     onChanged: (String) -> Unit
 ) {
+    val currencyOptions = remember(db, refreshKey) { db.currencies() }
     var title by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("مصروفات عامة") }
     var amountText by remember { mutableStateOf("") }
@@ -3493,8 +3507,9 @@ private fun ExpensesScreen(
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("YER", "SAR", "USD").forEach { code ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                        currencyOptions.forEach { currency ->
+                            val code = currency.code
                             FilterChip(
                                 selected = currencyCode == code,
                                 onClick = { currencyCode = code },

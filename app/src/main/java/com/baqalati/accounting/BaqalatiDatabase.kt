@@ -11,7 +11,7 @@ import java.util.UUID
 
 internal const val BAQALATI_DATABASE_VERSION = 15
 
-class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.db", null, BAQALATI_DATABASE_VERSION) {
+class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") : SQLiteOpenHelper(context, databaseName, null, BAQALATI_DATABASE_VERSION) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE products(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,sku TEXT NOT NULL DEFAULT '',category TEXT NOT NULL DEFAULT 'عام',unit TEXT NOT NULL DEFAULT 'حبة',cost REAL NOT NULL DEFAULT 0,price REAL NOT NULL DEFAULT 0,qty REAL NOT NULL DEFAULT 0,min_qty REAL NOT NULL DEFAULT 0,active INTEGER NOT NULL DEFAULT 1)")
         db.execSQL("CREATE TABLE product_units(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id INTEGER NOT NULL,unit_name TEXT NOT NULL,factor REAL NOT NULL DEFAULT 1,price REAL NOT NULL DEFAULT 0,barcode TEXT NOT NULL DEFAULT '',FOREIGN KEY(product_id) REFERENCES products(id))")
@@ -591,14 +591,76 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         map
     }
 
-    fun updateCurrencyRate(code: String, rateToYer: Double) {
-        require(code in setOf("YER", "SAR", "USD"))
-        require(rateToYer > 0.0)
-        writableDatabase.update("currencies", values { put("rate_to_yer", rateToYer) }, "code=?", arrayOf(code))
+    fun currencies(includeInactive: Boolean = false): List<CurrencyInfo> = readableDatabase.rawQuery(
+        "SELECT code,name,rate_to_yer,active FROM currencies ${if (includeInactive) "" else "WHERE active=1"} ORDER BY CASE code WHEN 'YER' THEN 0 WHEN 'SAR' THEN 1 WHEN 'USD' THEN 2 ELSE 3 END,code",
+        null
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(CurrencyInfo(cursor.getString(0), cursor.getString(1), cursor.getDouble(2), cursor.getInt(3) == 1))
+        }
     }
 
-    fun currencyRate(code: String): Double = readableDatabase.rawQuery("SELECT rate_to_yer FROM currencies WHERE code=?", arrayOf(code)).use { c ->
-        if (c.moveToFirst()) c.getDouble(0) else error("العملة غير معرفة: $code")
+    fun addCurrency(code: String, name: String, rateToYer: Double) {
+        val normalizedCode = code.trim().uppercase(Locale.US)
+        require(normalizedCode.matches(Regex("^[A-Z][A-Z0-9]{2,7}$"))) { "رمز العملة يجب أن يكون من 3 إلى 8 أحرف/أرقام لاتينية ويبدأ بحرف" }
+        require(name.isNotBlank() && name.trim().length <= 60) { "أدخل اسم عملة صحيحاً (حتى 60 حرفاً)" }
+        require(rateToYer.isFinite() && rateToYer > 0.0) { "سعر الصرف يجب أن يكون رقماً موجباً وصحيحاً" }
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.insertOrThrow("currencies", null, values {
+                put("code", normalizedCode)
+                put("name", name.trim())
+                put("rate_to_yer", rateToYer)
+                put("active", 1)
+            })
+            db.insertOrThrow("cash_accounts", null, values {
+                put("currency_code", normalizedCode)
+                put("balance", 0.0)
+            })
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    fun setCurrencyActive(code: String, active: Boolean) {
+        val normalizedCode = code.trim().uppercase(Locale.US)
+        require(normalizedCode.isNotBlank()) { "رمز العملة غير صحيح" }
+        require(normalizedCode != "YER" || active) { "لا يمكن تعطيل الريال اليمني لأنه العملة الأساسية للحسابات" }
+        if (!active) {
+            val db = readableDatabase
+            val inUse = listOf(
+                "SELECT 1 FROM invoices WHERE currency_code=? LIMIT 1",
+                "SELECT 1 FROM cash_entries WHERE currency_code=? LIMIT 1",
+                "SELECT 1 FROM journal_entries WHERE currency_code=? LIMIT 1",
+                "SELECT 1 FROM expenses WHERE currency_code=? LIMIT 1",
+                "SELECT 1 FROM party_balances WHERE currency_code=? LIMIT 1",
+                "SELECT 1 FROM annual_opening_balances WHERE currency_code=? LIMIT 1",
+                "SELECT 1 FROM cash_accounts WHERE currency_code=? AND ABS(balance)>0.000001 LIMIT 1"
+            ).any { sql -> db.rawQuery(sql, arrayOf(normalizedCode)).use { it.moveToFirst() } }
+            require(!inUse) { "لا يمكن إيقاف $normalizedCode لأنها مستخدمة في حركات أو أرصدة محفوظة" }
+        }
+        val updated = writableDatabase.update("currencies", values { put("active", if (active) 1 else 0) }, "code=?", arrayOf(normalizedCode))
+        check(updated == 1) { "العملة غير معرفة: $normalizedCode" }
+    }
+
+    fun updateCurrencyRate(code: String, rateToYer: Double) {
+        val normalizedCode = code.trim().uppercase(Locale.US)
+        require(rateToYer.isFinite() && rateToYer > 0.0) { "سعر الصرف يجب أن يكون رقماً موجباً وصحيحاً" }
+        val updated = writableDatabase.update("currencies", values { put("rate_to_yer", rateToYer) }, "code=?", arrayOf(normalizedCode))
+        check(updated == 1) { "العملة غير معرفة: $normalizedCode" }
+    }
+
+    private fun validateCurrency(code: String, exchangeRate: Double) {
+        val normalizedCode = code.trim().uppercase(Locale.US)
+        require(normalizedCode.isNotBlank() && code == normalizedCode && exchangeRate.isFinite() && exchangeRate > 0.0) { "رمز العملة أو سعر الصرف غير صحيح" }
+        val active = readableDatabase.rawQuery("SELECT active FROM currencies WHERE code=?", arrayOf(normalizedCode)).use { cursor ->
+            cursor.moveToFirst() && cursor.getInt(0) == 1
+        }
+        require(active) { "العملة غير موجودة أو غير مفعلة: $normalizedCode" }
+    }
+
+    fun currencyRate(code: String): Double = readableDatabase.rawQuery("SELECT rate_to_yer FROM currencies WHERE code=? AND active=1", arrayOf(code.trim().uppercase(Locale.US))).use { c ->
+        if (c.moveToFirst()) c.getDouble(0) else error("العملة غير معرفة أو غير مفعلة: $code")
     }
 
     fun cashBalancesByCurrency(): Map<String, Double> = readableDatabase.rawQuery("SELECT currency_code,balance FROM cash_accounts ORDER BY currency_code", null).use { c ->
@@ -991,7 +1053,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         price: Double,
         extraUnits: List<ProductUnitDraft>
     ) {
-        require(cost >= 0 && price >= 0) {
+        require(cost.isFinite() && price.isFinite() && cost >= 0 && price >= 0) {
             "التكلفة وسعر البيع يجب أن يكونا صفراً أو أكثر"
         }
         require(price + 0.000001 >= cost) {
@@ -999,10 +1061,11 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         }
 
         extraUnits.filter { it.unitName.isNotBlank() }.forEach { unit ->
-            require(unit.factor > 0 && unit.price >= 0) {
+            require(unit.factor.isFinite() && unit.price.isFinite() && unit.factor > 0 && unit.price >= 0) {
                 "بيانات الوحدة ${unit.unitName} غير صحيحة"
             }
             val unitCost = cost * unit.factor
+            require(unitCost.isFinite()) { "تكلفة الوحدة ${unit.unitName} خارج النطاق الحسابي" }
             require(unit.price + 0.000001 >= unitCost) {
                 "مرفوض: سعر بيع ${unit.unitName} أقل من تكلفتها (${unitCost})"
             }
@@ -1021,10 +1084,11 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         extraUnits: List<ProductUnitDraft> = emptyList()
     ) {
         require(name.isNotBlank()) { "أدخل اسم الصنف" }
-        require(cost >= 0 && openingQty >= 0 && minQty >= 0) {
+        require(cost.isFinite() && openingQty.isFinite() && minQty.isFinite() && cost >= 0 && openingQty >= 0 && minQty >= 0) {
             "التكلفة والكميات يجب أن تكون صفراً أو أكثر"
         }
         validateProductPrices(cost, price, extraUnits)
+        require((openingQty * cost).isFinite()) { "قيمة المخزون الافتتاحي خارج النطاق الحسابي" }
         writableDatabase.beginTransaction()
         try {
             val db = writableDatabase
@@ -1080,7 +1144,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         extraUnits: List<ProductUnitDraft> = emptyList()
     ) {
         require(name.isNotBlank()) { "أدخل اسم الصنف" }
-        require(cost >= 0 && qty >= 0 && minQty >= 0) {
+        require(cost.isFinite() && qty.isFinite() && minQty.isFinite() && cost >= 0 && qty >= 0 && minQty >= 0) {
             "التكلفة والكميات يجب أن تكون صفراً أو أكثر"
         }
         validateProductPrices(cost, price, extraUnits)
@@ -1093,6 +1157,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
             }
             val oldStockValue = existing.first * existing.second
             val newStockValue = qty * cost
+            require(newStockValue.isFinite()) { "قيمة المخزون الجديدة خارج النطاق الحسابي" }
             val cleanSku = sku.trim()
             if (cleanSku.isNotEmpty()) {
                 db.rawQuery(
@@ -1211,8 +1276,8 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
     ): String {
         require(type == "SALE" || type == "PURCHASE")
         require(lines.isNotEmpty()) { "أضف صنفاً واحداً على الأقل للفاتورة" }
-        require(paid >= 0) { "المبلغ المدفوع غير صحيح" }
-        require(currencyCode in setOf("YER", "SAR", "USD") && exchangeRate > 0.0) { "العملة أو سعر الصرف غير صحيح" }
+        require(paid.isFinite() && paid >= 0) { "المبلغ المدفوع غير صحيح" }
+        validateCurrency(currencyCode, exchangeRate)
 
         val invoiceLines = lines.toList()
         var invoiceNumber = ""
@@ -1242,7 +1307,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
             val resolved = mutableListOf<ResolvedLine>()
 
             for (line in invoiceLines) {
-                require(line.qty > 0 && line.unitPrice >= 0 && line.unitFactor > 0) { "الكمية والسعر والوحدة يجب أن تكون صحيحة لكل صنف" }
+                require(line.qty.isFinite() && line.unitPrice.isFinite() && line.unitFactor.isFinite() && line.qty > 0 && line.unitPrice >= 0 && line.unitFactor > 0) { "الكمية والسعر والوحدة يجب أن تكون أرقاماً صحيحة لكل صنف" }
                 val p = db.rawQuery("SELECT name,cost,price,qty,unit FROM products WHERE id=? AND active=1", arrayOf(line.productId.toString())).use { c ->
                     if (!c.moveToFirst()) error("أحد الأصناف غير موجود")
                     val baseQty = line.qty * line.unitFactor
@@ -1258,6 +1323,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                     )
                 }
                 val unitCost = p.oldCost * line.unitFactor
+                require(baseQty.isFinite() && unitCost.isFinite()) { "قيمة أو كمية أحد الأصناف خارج النطاق الحسابي" }
                 if (type == "SALE" && (line.unitPrice * exchangeRate) + 0.000001 < unitCost) {
                     error("مرفوض: لا يمكن بيع (${p.name}) بسعر (${String.format(Locale.US, "%,.2f", line.unitPrice)}) أقل من سعر التكلفة (${String.format(Locale.US, "%,.2f", unitCost / exchangeRate)})")
                 }
@@ -1265,6 +1331,9 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                 totalBaseQty += p.baseQty
                 costTotal += p.baseQty * p.oldCost
                 resolved.add(p)
+            }
+            require(total.isFinite() && totalBaseQty.isFinite() && costTotal.isFinite() && (total * exchangeRate).isFinite() && (costTotal * exchangeRate).isFinite()) {
+                "إجمالي الفاتورة خارج النطاق الحسابي"
             }
 
             if (type == "SALE") {
@@ -1401,8 +1470,8 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         exchangeRate: Double = 1.0
     ): String {
         require(lines.isNotEmpty()) { "أضف صنفاً واحداً على الأقل للفاتورة" }
-        require(paid >= 0) { "المبلغ المدفوع غير صحيح" }
-        require(currencyCode in setOf("YER", "SAR", "USD") && exchangeRate > 0.0) { "العملة أو سعر الصرف غير صحيح" }
+        require(paid.isFinite() && paid >= 0) { "المبلغ المدفوع غير صحيح" }
+        validateCurrency(currencyCode, exchangeRate)
 
         val db = writableDatabase
         db.beginTransaction()
@@ -1482,7 +1551,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
             val resolved = mutableListOf<ResolvedLine>()
 
             for (line in lines) {
-                require(line.qty > 0 && line.unitPrice >= 0 && line.unitFactor > 0) { "الكمية والسعر والوحدة يجب أن تكون صحيحة لكل صنف" }
+                require(line.qty.isFinite() && line.unitPrice.isFinite() && line.unitFactor.isFinite() && line.qty > 0 && line.unitPrice >= 0 && line.unitFactor > 0) { "الكمية والسعر والوحدة يجب أن تكون أرقاماً صحيحة لكل صنف" }
                 val p = db.rawQuery("SELECT name,cost,price,qty,unit FROM products WHERE id=? AND active=1", arrayOf(line.productId.toString())).use { c ->
                     if (!c.moveToFirst()) error("أحد الأصناف غير موجود")
                     val baseQty = line.qty * line.unitFactor
@@ -1498,6 +1567,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                     )
                 }
                 val unitCost = p.oldCost * line.unitFactor
+                require(p.baseQty.isFinite() && unitCost.isFinite()) { "قيمة أو كمية أحد الأصناف خارج النطاق الحسابي" }
                 if (type == "SALE" && (line.unitPrice * exchangeRate) + 0.000001 < unitCost) {
                     error("مرفوض: لا يمكن بيع (${p.name}) بسعر (${String.format(Locale.US, "%,.2f", line.unitPrice)}) أقل من سعر التكلفة (${String.format(Locale.US, "%,.2f", unitCost / exchangeRate)})")
                 }
@@ -1505,6 +1575,9 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                 totalBaseQty += p.baseQty
                 costTotal += p.baseQty * p.oldCost
                 resolved.add(p)
+            }
+            require(total.isFinite() && totalBaseQty.isFinite() && costTotal.isFinite() && (total * exchangeRate).isFinite() && (costTotal * exchangeRate).isFinite()) {
+                "إجمالي الفاتورة خارج النطاق الحسابي"
             }
 
             if (type == "SALE") {
@@ -1743,9 +1816,10 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
     }
 
     fun addCash(type: String, amount: Double, note: String, partyId: Long? = null, externalEntity: String = "", currencyCode: String = "YER", exchangeRate: Double = 1.0) {
-        require((type == "IN" || type == "OUT") && amount > 0) { "أدخل مبلغاً صحيحاً" }
+        require((type == "IN" || type == "OUT") && amount.isFinite() && amount > 0) { "أدخل مبلغاً صحيحاً" }
         require(note.isNotBlank() || partyId != null || externalEntity.isNotBlank()) { "أدخل البيان أو اختر الطرف" }
-        require(currencyCode in setOf("YER", "SAR", "USD") && exchangeRate > 0.0) { "العملة أو سعر الصرف غير صحيح" }
+        validateCurrency(currencyCode, exchangeRate)
+        require((amount * exchangeRate).isFinite()) { "المبلغ المكافئ بالريال اليمني خارج النطاق الحسابي" }
         val db = writableDatabase
         db.beginTransaction()
         try {
@@ -1835,8 +1909,8 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         exchangeRate: Double = 1.0
     ) {
         require(title.isNotBlank()) { "أدخل بيان المصروف" }
-        require(amount > 0) { "مبلغ المصروف يجب أن يكون أكبر من صفر" }
-        require(currencyCode in setOf("YER", "SAR", "USD") && exchangeRate > 0.0) { "العملة أو سعر الصرف غير صحيح" }
+        require(amount.isFinite() && amount > 0 && (amount * exchangeRate).isFinite()) { "مبلغ المصروف يجب أن يكون رقماً موجباً ضمن النطاق" }
+        validateCurrency(currencyCode, exchangeRate)
         val db = writableDatabase
         db.beginTransaction()
         try {
@@ -2039,6 +2113,13 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         return rows
     }
 }
+
+data class CurrencyInfo(
+    val code: String,
+    val name: String,
+    val rateToYer: Double,
+    val active: Boolean
+)
 
 data class ProductUnit(
     val id: Long,

@@ -64,6 +64,7 @@ fun PartyStatementScreen(
 
     val allEntries = remember(party.id) { db.partyStatement(party.id) }
     val currencyBalances = remember(party.id) { db.partyCurrencyBalances(party.id) }
+    val statementCurrencies = remember(party.id) { db.currencies(includeInactive = true) }
     val previousBalance = allEntries
         .filter { fromDate.isNotBlank() && it.date.take(10) < fromDate }
         .sumOf { it.increase - it.decrease }
@@ -88,8 +89,8 @@ fun PartyStatementScreen(
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("أرصدة الحساب حسب العملة", fontWeight = FontWeight.Bold)
-                listOf("YER" to "ريال يمني", "SAR" to "ريال سعودي", "USD" to "دولار أمريكي").forEach { (code, label) ->
-                    Text("$label: ${statementMoney(currencyBalances[code] ?: 0.0)}")
+                statementCurrencies.forEach { currency ->
+                    Text("${currency.name} (${currency.code}): ${statementMoney(currencyBalances[currency.code] ?: 0.0)}")
                 }
                 Text("الرصيد المكافئ بالريال اليمني: ${statementMoney(party.balance)}", fontWeight = FontWeight.Bold)
             }
