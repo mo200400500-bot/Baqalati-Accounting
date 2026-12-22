@@ -44,7 +44,7 @@ object SyncEntityPolicy {
         val rank = insertOrder.indexOf(table).let { if (it < 0) Int.MAX_VALUE / 4 else it }
         return when (operation.uppercase()) {
             "INSERT" -> rank
-            "UPDATE" -> insertOrder.size + rank
+            "UPDATE" -> insertOrder.size + if (table == "parties") insertOrder.lastIndex else rank
             "DELETE" -> insertOrder.size * 2 + (insertOrder.lastIndex - rank)
             else -> Int.MAX_VALUE
         }

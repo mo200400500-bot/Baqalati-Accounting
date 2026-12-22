@@ -637,21 +637,32 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
         val normalizedCode = code.trim().uppercase(Locale.US)
         require(normalizedCode.isNotBlank()) { "رمز العملة غير صحيح" }
         require(normalizedCode != "YER" || active) { "لا يمكن تعطيل الريال اليمني لأنه العملة الأساسية للحسابات" }
-        if (!active) {
-            val db = readableDatabase
-            val inUse = listOf(
-                "SELECT 1 FROM invoices WHERE currency_code=? LIMIT 1",
-                "SELECT 1 FROM cash_entries WHERE currency_code=? LIMIT 1",
-                "SELECT 1 FROM journal_entries WHERE currency_code=? LIMIT 1",
-                "SELECT 1 FROM expenses WHERE currency_code=? LIMIT 1",
-                "SELECT 1 FROM party_balances WHERE currency_code=? LIMIT 1",
-                "SELECT 1 FROM annual_opening_balances WHERE currency_code=? LIMIT 1",
-                "SELECT 1 FROM cash_accounts WHERE currency_code=? AND ABS(balance)>0.000001 LIMIT 1"
-            ).any { sql -> db.rawQuery(sql, arrayOf(normalizedCode)).use { it.moveToFirst() } }
-            require(!inUse) { "لا يمكن إيقاف $normalizedCode لأنها مستخدمة في حركات أو أرصدة محفوظة" }
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            if (!active) {
+                val inUse = listOf(
+                    "SELECT 1 FROM invoices WHERE currency_code=? LIMIT 1",
+                    "SELECT 1 FROM cash_entries WHERE currency_code=? LIMIT 1",
+                    "SELECT 1 FROM journal_entries WHERE currency_code=? LIMIT 1",
+                    "SELECT 1 FROM expenses WHERE currency_code=? LIMIT 1",
+                    "SELECT 1 FROM party_balances WHERE currency_code=? LIMIT 1",
+                    "SELECT 1 FROM annual_opening_balances WHERE currency_code=? LIMIT 1",
+                    "SELECT 1 FROM cash_accounts WHERE currency_code=? AND ABS(balance)>0.000001 LIMIT 1"
+                ).any { sql -> db.rawQuery(sql, arrayOf(normalizedCode)).use { it.moveToFirst() } }
+                require(!inUse) { "لا يمكن إيقاف $normalizedCode لأنها مستخدمة في حركات أو أرصدة محفوظة" }
+            }
+            val updated = db.update(
+                "currencies",
+                values { put("active", if (active) 1 else 0) },
+                "code=?",
+                arrayOf(normalizedCode)
+            )
+            check(updated == 1) { "العملة غير معرفة: $normalizedCode" }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
-        val updated = writableDatabase.update("currencies", values { put("active", if (active) 1 else 0) }, "code=?", arrayOf(normalizedCode))
-        check(updated == 1) { "العملة غير معرفة: $normalizedCode" }
     }
 
     fun updateCurrencyRate(code: String, rateToYer: Double) {

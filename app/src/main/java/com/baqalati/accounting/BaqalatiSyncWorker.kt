@@ -9,6 +9,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
+import com.baqalati.sync.EmployeeWritePolicy
 import com.baqalati.sync.SyncEntityPolicy
 import org.json.JSONArray
 import org.json.JSONObject
@@ -33,6 +34,7 @@ class BaqalatiSyncWorker(context: Context, params: WorkerParameters) : Worker(co
                 db.writableDatabase.execSQL("UPDATE sync_runtime SET last_error=? WHERE id=1", arrayOf(reason))
                 return Result.success()
             }
+            val role = membership.second
             val sql = db.readableDatabase
             val selected = mutableListOf<Pending>()
             sql.rawQuery("""SELECT o.id,o.event_uuid,o.entity_table,o.entity_uuid,o.operation,o.payload,
@@ -50,9 +52,52 @@ class BaqalatiSyncWorker(context: Context, params: WorkerParameters) : Worker(co
                     selected += p
                 }
             }
-            for (batch in selected.groupBy { it.table }.values) {
+            val orderedBatches = selected
+                .sortedBy { SyncEntityPolicy.eventPriority(it.operation, it.table) }
+                .groupBy { it.table }
+                .values
+            for (batch in orderedBatches) {
+                val permitted = batch.filter { pending ->
+                    val payload = JSONObject(pending.payload)
+                    val refs = payload.optJSONObject("_sync_refs")
+                    val facts = com.baqalati.sync.SyncEventFacts(
+                        type = payload.stringOrNull("type"),
+                        source = payload.stringOrNull("source"),
+                        direction = payload.stringOrNull("type"),
+                        partyType = payload.stringOrNull("party_type"),
+                        partyLinked = payload.stringOrNull("party_id") != null,
+                        partyRef = refs?.stringOrNull("party_id"),
+                        invoiceRef = refs?.stringOrNull("invoice_id"),
+                        sourceRef = refs?.stringOrNull("source_id"),
+                        currencyCode = payload.stringOrNull("currency_code"),
+                        amount = payload.numberOrNull("amount"),
+                        exchangeRate = payload.numberOrNull("exchange_rate")
+                    )
+                    EmployeeWritePolicy.canWriteEvent(
+                        role = role,
+                        entity = pending.table,
+                        operation = pending.operation,
+                        facts = facts
+                    ) && (pending.table != "cash_entries" ||
+                        EmployeeWritePolicy.hasValidCashEntryMoney(facts))
+                }
+                val denied = batch - permitted.toSet()
+                if (denied.isNotEmpty()) {
+                    val writable = db.writableDatabase
+                    writable.beginTransaction()
+                    try {
+                        denied.forEach { pending ->
+                            writable.execSQL(
+                                "UPDATE sync_outbox SET status='FAILED',attempts=attempts+1,last_error='ENTITY_PERMISSION_DENIED' WHERE id=? AND organization_uuid=? AND status IN ('PENDING','FAILED')",
+                                arrayOf(pending.id, org)
+                            )
+                        }
+                        writable.setTransactionSuccessful()
+                    } finally { writable.endTransaction() }
+                }
+                if (permitted.isEmpty()) continue
                 val events = JSONArray()
-                batch.forEach { p ->
+                permitted.forEach { p ->
                     events.put(JSONObject().put("event_uuid",p.event).put("entity_table",p.table).put("entity_uuid",p.uuid)
                         .put("operation",p.operation).put("payload",JSONObject(p.payload)).put("base_version",p.baseVersion).put("device_uuid",p.deviceUuid.ifBlank { device }))
                 }
@@ -63,7 +108,7 @@ class BaqalatiSyncWorker(context: Context, params: WorkerParameters) : Worker(co
                     val writable = db.writableDatabase
                     writable.beginTransaction()
                     try {
-                        batch.forEach { p ->
+                        permitted.forEach { p ->
                             writable.execSQL("UPDATE sync_outbox SET status='FAILED',attempts=attempts+1,last_error='ENTITY_PERMISSION_DENIED' WHERE id=? AND organization_uuid=? AND status IN ('PENDING','FAILED')", arrayOf(p.id,org))
                         }
                         writable.setTransactionSuccessful()
@@ -76,7 +121,7 @@ class BaqalatiSyncWorker(context: Context, params: WorkerParameters) : Worker(co
                 val writable = db.writableDatabase
                 writable.beginTransaction()
                 try {
-                    for (p in batch) {
+                    for (p in permitted) {
                         val ok = (0 until accepted.length()).any { accepted.optString(it) == p.event }
                         val ackVersion = acceptedVersions?.optLong(p.event, -1L) ?: -1L
                         val conflict = (0 until conflicts.length()).map { conflicts.optJSONObject(it) }.firstOrNull { it?.optString("event_uuid") == p.event }
@@ -123,6 +168,13 @@ class BaqalatiSyncWorker(context: Context, params: WorkerParameters) : Worker(co
             if (runAttemptCount < 5) Result.retry() else Result.failure()
         }
     }
+
+    private fun JSONObject.stringOrNull(key: String): String? =
+        if (!has(key) || isNull(key)) null else optString(key).takeIf { it.isNotBlank() }
+
+    private fun JSONObject.numberOrNull(key: String): Double? =
+        if (!has(key) || isNull(key)) null else optDouble(key).takeIf { it.isFinite() }
+
     private data class Pending(val id:Long,val event:String,val table:String,val uuid:String,val operation:String,val payload:String,val baseVersion:Long,val deviceUuid:String)
 
     companion object {
