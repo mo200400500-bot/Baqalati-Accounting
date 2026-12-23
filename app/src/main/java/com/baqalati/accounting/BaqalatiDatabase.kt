@@ -1552,6 +1552,30 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
             val type = oldInv.type
             val customerOrSupplier = if (type == "SALE") "CUSTOMER" else "SUPPLIER"
 
+            if (type == "PURCHASE") {
+                db.rawQuery(
+                    """
+                    SELECT p.name, p.qty,
+                           SUM(ii.qty * COALESCE(
+                               (SELECT pu.factor FROM product_units pu
+                                WHERE pu.product_id=ii.product_id AND pu.unit_name=ii.unit_name LIMIT 1),
+                               1.0
+                           ))
+                    FROM invoice_items ii
+                    JOIN products p ON p.id=ii.product_id
+                    WHERE ii.invoice_id=?
+                    GROUP BY p.id, p.name, p.qty
+                    """.trimIndent(),
+                    arrayOf(invoiceId.toString())
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        require(c.getDouble(1) + 0.000001 >= c.getDouble(2)) {
+                            "لا يمكن تعديل فاتورة الشراء: الكمية المتاحة من (${c.getString(0)}) أقل من الكمية الأصلية"
+                        }
+                    }
+                }
+            }
+
             if (partyId != null) {
                 db.rawQuery("SELECT id FROM parties WHERE id=? AND type=?", arrayOf(partyId.toString(), customerOrSupplier)).use {
                     if (!it.moveToFirst()) error("الحساب المحدد غير صحيح")
@@ -1571,7 +1595,7 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
                     val pid = c.getLong(0)
                     val oldBaseQty = c.getDouble(1)
                     val revertDelta = if (type == "SALE") oldBaseQty else -oldBaseQty
-                    db.execSQL("UPDATE products SET qty = MAX(0, qty + ?) WHERE id=?", arrayOf(revertDelta, pid))
+                    db.execSQL("UPDATE products SET qty = qty + ? WHERE id=?", arrayOf(revertDelta, pid))
                 }
             }
 
