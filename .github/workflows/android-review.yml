@@ -1,0 +1,47 @@
+name: Baqalati Android Review Build
+
+on:
+  push:
+    branches:
+      - development
+      - feature/multi-tenant-foundation
+      - 'review/**'
+      - 'integration/**'
+  pull_request:
+    branches:
+      - development
+      - feature/multi-tenant-foundation
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: chmod +x ./gradlew
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Build and test Android
+        env:
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "::error::SUPABASE_ANON_KEY repository secret is required for a cloud-enabled review APK."
+            exit 1
+          fi
+          ./gradlew --no-daemon :sync-core:test :app:testDebugUnitTest assembleDebug
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: Baqalati-review-debug-apk
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/reports/tests/testDebugUnitTest/**
+            app/build/test-results/testDebugUnitTest/**
+          if-no-files-found: warn

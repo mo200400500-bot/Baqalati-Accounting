@@ -1,0 +1,39 @@
+name: Deploy Baqalati Supabase
+
+on:
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Link project
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: |
+          supabase link \
+            --project-ref qssrzsripjfwijbmhldf \
+            --password "$DB_PASSWORD"
+
+      - name: Apply database migrations
+        env:
+          DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: |
+          supabase db push --remote --include-all --yes --password "$DB_PASSWORD"
+
+      - name: Deploy authentication and employee functions
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          supabase functions deploy sign-in-username --yes --remote=qssrzsripjfwijbmhldf
+          supabase functions deploy create-employee --yes --remote=qssrzsripjfwijbmhldf
+          supabase functions deploy manage-employee --yes --remote=qssrzsripjfwijbmhldf

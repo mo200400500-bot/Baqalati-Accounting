@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -518,3 +519,78 @@ private fun ReportMetric(label: String, value: Double, emphasize: Boolean = fals
 }
 
 private fun reportMoney(value: Double): String = String.format(Locale.US, "%,.2f", value)
+
+@Composable
+fun CurrencySettingsScreen(
+    db: BaqalatiDatabase,
+    refreshKey: Int,
+    onChanged: (String) -> Unit
+) {
+    var code by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
+    var rate by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
+    val currencies = remember(refreshKey) { db.currencies(includeInactive = true) }
+
+    Column(
+        Modifier.fillMaxWidth().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("إدارة العملات وأسعار الصرف", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text("أضف عملات منشأتك وحدّث سعر تحويلها إلى الريال اليمني. تبقى الحركات القديمة محفوظة بعملتها وسعرها وقت التسجيل.")
+
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("إضافة عملة جديدة", fontWeight = FontWeight.Bold)
+                OutlinedTextField(code, { code = it.uppercase(Locale.US).filter { ch -> ch.isLetterOrDigit() }.take(8) }, label = { Text("رمز العملة (مثال: EUR)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(name, { name = it }, label = { Text("اسم العملة") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(rate, { rate = it }, label = { Text("قيمة وحدة العملة بالريال اليمني") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Button(onClick = {
+                    runCatching { db.addCurrency(code, name, rate.toDouble()) }
+                        .onSuccess {
+                            code = ""; name = ""; rate = ""; error = ""
+                            onChanged("تمت إضافة العملة وتفعيلها في العمليات المالية")
+                        }
+                        .onFailure { error = it.message ?: "تعذر إضافة العملة" }
+                }, modifier = Modifier.fillMaxWidth()) { Text("إضافة العملة") }
+                if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+            }
+        }
+
+        Text("العملات المسجلة", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        currencies.forEach { currency ->
+            var rateText by remember(currency.code, currency.rateToYer) { mutableStateOf(currency.rateToYer.toString()) }
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Column(Modifier.weight(1f)) {
+                            Text(currency.code, fontWeight = FontWeight.Bold)
+                            Text(currency.name, style = MaterialTheme.typography.bodySmall)
+                        }
+                        Switch(
+                            checked = currency.active,
+                            onCheckedChange = { active ->
+                                runCatching { db.setCurrencyActive(currency.code, active) }
+                                    .onSuccess { onChanged(if (active) "تم تفعيل ${currency.code}" else "تم إيقاف ${currency.code} عن العمليات الجديدة") }
+                                    .onFailure { error = it.message ?: "تعذر تغيير حالة العملة" }
+                            }
+                        )
+                    }
+                    OutlinedTextField(
+                        value = rateText,
+                        onValueChange = { rateText = it },
+                        label = { Text("سعر الصرف إلى YER") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedButton(onClick = {
+                        runCatching { db.updateCurrencyRate(currency.code, rateText.toDouble()) }
+                            .onSuccess { onChanged("تم تحديث سعر صرف ${currency.code}") }
+                            .onFailure { error = it.message ?: "تعذر تحديث سعر الصرف" }
+                    }, modifier = Modifier.fillMaxWidth()) { Text("حفظ سعر الصرف") }
+                }
+            }
+        }
+        if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+    }
+}

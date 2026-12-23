@@ -75,13 +75,9 @@ fun PartyStatementScreen(
     val customBitmap = remember(party.id) { StoreBranding.loadCustomLogoBitmap(context, prefs) }
     val showFallbackLogo = StoreBranding.useDefaultLogoFallback(prefs)
 
-    val allEntries = remember(party.id) {
-        runCatching { db.partyStatement(party.id) }.getOrElse { emptyList() }
-    }
-    val currencyBalances = remember(party.id) {
-        runCatching { db.partyCurrencyBalances(party.id) }.getOrElse { emptyMap() }
-    }
-
+    val allEntries = remember(party.id) { db.partyStatement(party.id) }
+    val currencyBalances = remember(party.id) { db.partyCurrencyBalances(party.id) }
+    val statementCurrencies = remember(party.id) { db.currencies(includeInactive = true) }
     val previousBalance = allEntries
         .filter { fromDate.isNotBlank() && it.date.take(10) < fromDate }
         .sumOf { it.increase - it.decrease }
@@ -104,6 +100,16 @@ fun PartyStatementScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         TextButton(onClick = onBack) { Text("رجوع") }
+        Text("تفاصيل الحركات معروضة بالمكافئ بالريال اليمني وفق سعر الصرف المسجل وقت الحركة.", style = MaterialTheme.typography.bodySmall)
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("أرصدة الحساب حسب العملة", fontWeight = FontWeight.Bold)
+                statementCurrencies.forEach { currency ->
+                    Text("${currency.name} (${currency.code}): ${statementMoney(currencyBalances[currency.code] ?: 0.0)}")
+                }
+                Text("الرصيد المكافئ بالريال اليمني: ${statementMoney(party.balance)}", fontWeight = FontWeight.Bold)
+            }
+        }
 
         Card(
             modifier = Modifier.fillMaxWidth(),

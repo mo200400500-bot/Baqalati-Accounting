@@ -55,8 +55,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AttachMoney
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Delete
@@ -369,7 +371,7 @@ class MainActivity : ComponentActivity() {
     private var pendingImportAction: ((Uri) -> Unit)? = null
 
     private val createBackupLauncher = registerForActivityResult(
-        ActivityResultContracts.CreateDocument("application/octet-stream")
+        ActivityResultContracts.CreateDocument("application/zip")
     ) { uri ->
         val action = pendingExportAction
         pendingExportAction = null
@@ -423,6 +425,10 @@ class MainActivity : ComponentActivity() {
         NotificationsHelper.ensureChannel(this)
         ensureAppVisible(this)
         database = BaqalatiDatabase(this)
+        if (BaqalatiCloud.session(this) != null && database.organizationUuid().isNotBlank()) {
+            BaqalatiSyncWorker.schedule(this)
+            BaqalatiSyncWorker.runNow(this)
+        }
         setContent {
             val windowSizeClass = calculateWindowSizeClass(this)
             val isWideScreen = windowSizeClass.widthSizeClass >= WindowWidthSizeClass.Medium
@@ -716,15 +722,17 @@ private fun MissingProductSearchDialog(
 }
 
 private fun currencyLabel(code: String): String = when (code) {
+    "YER" -> "ريال يمني"
     "SAR" -> "ريال سعودي"
     "USD" -> "دولار أمريكي"
-    else -> "ريال يمني"
+    else -> code
 }
 
 private fun currencyShortLabel(code: String): String = when (code) {
+    "YER" -> "ر.ي"
     "SAR" -> "ر.س"
     "USD" -> "$"
-    else -> "ر.ي"
+    else -> code
 }
 
 private data class StoreBrandingData(
@@ -746,7 +754,7 @@ private fun loadStoreBranding(context: Context): StoreBrandingData {
     val notes = prefs.getString("store_notes", null)
         ?: settingsPrefs.getString("receipt_footer", "")
     return StoreBrandingData(
-        storeName = name.orEmpty().trim(),
+        storeName = name.orEmpty().trim().let { if (it == "بقالة الجنوبي التجارية") "" else it },
         phone = phone.orEmpty().trim(),
         address = address.orEmpty().trim(),
         notes = notes.orEmpty().trim()
@@ -1415,7 +1423,9 @@ private fun SettingsHubScreen(
     onWhatsapp: () -> Unit,
     onBackup: () -> Unit,
     onLicense: () -> Unit,
-    onAnnual: () -> Unit
+    onAnnual: () -> Unit,
+    onCloud: () -> Unit,
+    onCurrencies: () -> Unit
 ) {
     val context = LocalContext.current
     val autoEnabled = StoreBranding.isWhatsappAutoSendEnabled(context)
@@ -1426,7 +1436,7 @@ private fun SettingsHubScreen(
     }
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("مركز إعدادات التطبيق", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Text("إدارة هوية المتجر، إرسال واتساب التلقائي، النسخ الاحتياطي، الترخيص، والإقفال المالي.", color = InkMuted)
+        Text("إدارة هوية المتجر والسحابة والعملات والنسخ الاحتياطي والترخيص والإقفال المالي.", color = InkMuted)
         SettingActionCard("بيانات المتجر والشعار والخلفية", "تخصيص الاسم والبيانات والصور", Icons.Default.Storefront, onStore)
         SettingActionCard(
             title = "إرسال واتساب التلقائي وصيغة الفاتورة",
@@ -1437,6 +1447,8 @@ private fun SettingsHubScreen(
         SettingActionCard("النسخ الاحتياطي والاستعادة", "نسخ محلي وخارجي وجدولة يومية", Icons.Default.Backup, onBackup)
         SettingActionCard("ترخيص التطبيق", "معرّف الجهاز والتحقق من مفتاح RSA", Icons.Default.VerifiedUser, onLicense)
         SettingActionCard("الإقفال السنوي", "مراجعة الأرصدة وحفظ سجل السنة المالية", Icons.Default.EventAvailable, onAnnual)
+        SettingActionCard("العملات وأسعار الصرف", "إضافة عملات جديدة وتفعيلها وتحديث أسعار التحويل", Icons.Default.AttachMoney, onCurrencies)
+        SettingActionCard("الحساب السحابي والموظفون", "تسجيل الدخول وربط المنشأة وهذا الجهاز", Icons.Default.Cloud, onCloud)
     }
 }
 
@@ -1493,9 +1505,11 @@ private fun BaqalatiApp(
         "ledger" -> "القيود المحاسبية وحركة المخزون"
         "reports" -> "التقارير والختام السنوي"
         "settings" -> "إعدادات بقالتي"
+        "cloud" -> "الحساب السحابي وربط المنشأة"
         "backup" -> "النسخ الاحتياطي والاستعادة"
         "license" -> "ترخيص التطبيق"
         "annual" -> "الإقفال السنوي"
+        "currencies" -> "إدارة العملات وأسعار الصرف"
         else -> storeTitleName
     }
 
@@ -1671,28 +1685,15 @@ private fun BaqalatiApp(
                         onWhatsapp = { showWhatsappDialog = true },
                         onBackup = { screen = "backup" },
                         onLicense = { screen = "license" },
-                        onAnnual = { screen = "annual" }
+                        onAnnual = { screen = "annual" },
+                        onCloud = { screen = "cloud" },
+                        onCurrencies = { screen = "currencies" }
                     )
-                    "backup" -> BackupScreen(
-                        db = db,
-                        onSaved = { msg ->
-                            refresh++
-                            globalBannerMessage = msg
-                        }
-                    )
-                    "license" -> LicenseScreen(
-                        onLicenseActivated = {
-                            globalBannerMessage = "تم تحديث حالة الترخيص"
-                            refresh++
-                        }
-                    )
-                    "annual" -> AnnualClosingScreen(
-                        db = db,
-                        onSaved = { msg ->
-                            refresh++
-                            globalBannerMessage = msg
-                        }
-                    )
+                    "currencies" -> CurrencySettingsScreen(db = db, refreshKey = refresh, onChanged = { msg -> refresh++; globalBannerMessage = msg })
+                    "cloud" -> CloudAccountScreen(db = db, onMessage = { msg -> globalBannerMessage = msg })
+                    "backup" -> BackupScreen(db = db, onSaved = { msg -> refresh++; globalBannerMessage = msg })
+                    "license" -> LicenseScreen(onLicenseActivated = { globalBannerMessage = "تم تحديث حالة الترخيص"; refresh++ })
+                    "annual" -> AnnualClosingScreen(db = db, onSaved = { msg -> refresh++; globalBannerMessage = msg })
                 }
             }
         }
@@ -1788,9 +1789,9 @@ private fun BaqalatiApp(
                         onClick = {
                             drawerOpen = false
                             val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-                            onExportBackup("baqalati_backup_$stamp.db") { targetUri ->
+                            onExportBackup("baqalati_backup_$stamp.zip") { targetUri ->
                                 runCatching {
-                                    exportDatabaseToUri(context, db, targetUri)
+                                    BackupRestore.export(context, db, targetUri)
                                     refresh++
                                     globalBannerMessage = "تم تصدير النسخة الاحتياطية بنجاح"
                                 }.onFailure {
@@ -1807,7 +1808,7 @@ private fun BaqalatiApp(
                             drawerOpen = false
                             onImportBackup { sourceUri ->
                                 runCatching {
-                                    importDatabaseFromUri(context, db, sourceUri)
+                                    BackupRestore.restore(context, db, sourceUri)
                                     refresh++
                                     globalBannerMessage = "تم استعادة النسخة الاحتياطية بنجاح"
                                 }.onFailure {
@@ -2072,6 +2073,8 @@ private fun DashboardScreen(
                 Triple("قيمة المخزون", money(summary.stockValue), Color(0xFF0F766E)),
                 Triple("إجمالي كميات المخزون", qtyText(summary.totalStockQty), Color(0xFF0369A1)),
                 Triple("كمية مبيعات الآجل اليوم", qtyText(summary.todayCreditSalesQty), AmberAccent),
+                Triple("مصروفات اليوم", money(summary.todayExpenses), AmberAccent),
+                Triple("صافي ربح اليوم", money(summary.todayNetProfit), if (summary.todayNetProfit >= 0.0) EmeraldPrimary else DangerRed),
                 Triple("ديون العملاء", money(summary.customerDebt), AmberAccent),
                 Triple("ديون الموردين", money(summary.supplierDebt), Color(0xFF7C3AED)),
                 Triple("أصناف منخفضة المخزون", summary.lowStock.toString(), if (summary.lowStock > 0) DangerRed else EmeraldPrimary)
@@ -2214,6 +2217,18 @@ private fun DashboardScreen(
                         text = inv.product,
                         style = MaterialTheme.typography.bodyMedium,
                         color = InkDark
+                    )
+                    val remaining = (inv.total - inv.paid).coerceAtLeast(0.0)
+                    val paymentStatus = when {
+                        remaining <= 0.000001 -> "مدفوعة بالكامل"
+                        inv.paid > 0.000001 -> "مدفوعة جزئياً • المتبقي: ${formatInvoiceTotalWithCurrency(remaining, inv.currencyCode)}"
+                        else -> "غير مدفوعة • المستحق: ${formatInvoiceTotalWithCurrency(remaining, inv.currencyCode)}"
+                    }
+                    Text(
+                        text = "حالة الدفع: $paymentStatus",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (remaining <= 0.000001) EmeraldPrimary else AmberAccent
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -2720,6 +2735,7 @@ private fun PartiesScreen(
     onChanged: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val currencyOptions = remember(db, refreshKey) { db.currencies() }
     var partyType by remember { mutableStateOf("CUSTOMER") }
     var name by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
@@ -2778,8 +2794,9 @@ private fun PartiesScreen(
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("تسوية رصيد: ${target.name}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = EmeraldPrimary)
                     Text("الرصيد الإجمالي الحالي: ${money(target.balance)} ر.ي", style = MaterialTheme.typography.bodyMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("YER", "SAR", "USD").forEach { code ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                        currencyOptions.forEach { currency ->
+                            val code = currency.code
                             FilterChip(
                                 selected = settleCurrency == code,
                                 onClick = {
@@ -3049,6 +3066,7 @@ private fun InvoiceScreen(
     onDone: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val currencyOptions = remember(db) { db.currencies() }
     val parties = if (isSale) customers else suppliers
     val categories = remember(products) { listOf("الكل") + db.categories() }
 
@@ -3291,8 +3309,9 @@ private fun InvoiceScreen(
                     }
 
                     Text("عملة الفاتورة:", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("YER", "SAR", "USD").forEach { code ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                        currencyOptions.forEach { currency ->
+                            val code = currency.code
                             FilterChip(
                                 selected = invoiceCurrency == code,
                                 onClick = { invoiceCurrency = code },
@@ -3793,6 +3812,7 @@ private fun CashScreen(
     onChanged: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val currencyOptions = remember(db, refreshKey) { db.currencies() }
     var entryType by remember { mutableStateOf("IN") }
     var amountText by remember { mutableStateOf("") }
     var noteText by remember { mutableStateOf("") }
@@ -3857,14 +3877,15 @@ private fun CashScreen(
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("أرصدة الصندوق حسب العملة", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = AmberAccent)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        listOf("YER", "SAR", "USD").forEach { code ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                        currencyOptions.forEach { currency ->
+                            val code = currency.code
                             val bal = cashBalances[code] ?: 0.0
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = Color(0xFFFFFBEB),
                                 border = BorderStroke(1.dp, AmberAccent.copy(alpha = 0.25f)),
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.width(116.dp)
                             ) {
                                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(code, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = AmberAccent)
@@ -3901,8 +3922,9 @@ private fun CashScreen(
                         )
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("YER", "SAR", "USD").forEach { code ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                        currencyOptions.forEach { currency ->
+                            val code = currency.code
                             FilterChip(
                                 selected = currencyCode == code,
                                 onClick = { currencyCode = code },
@@ -4046,6 +4068,7 @@ private fun ExpensesScreen(
     refreshKey: Int,
     onChanged: (String) -> Unit
 ) {
+    val currencyOptions = remember(db, refreshKey) { db.currencies() }
     var title by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("مصروفات عامة") }
     var amountText by remember { mutableStateOf("") }
@@ -4098,8 +4121,9 @@ private fun ExpensesScreen(
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("YER", "SAR", "USD").forEach { code ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                        currencyOptions.forEach { currency ->
+                            val code = currency.code
                             FilterChip(
                                 selected = currencyCode == code,
                                 onClick = { currencyCode = code },

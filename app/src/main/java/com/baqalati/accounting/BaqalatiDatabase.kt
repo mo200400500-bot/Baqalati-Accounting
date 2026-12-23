@@ -7,8 +7,11 @@ import android.database.sqlite.SQLiteOpenHelper
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
-class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.db", null, 9) {
+internal const val BAQALATI_DATABASE_VERSION = 15
+
+class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") : SQLiteOpenHelper(context, databaseName, null, BAQALATI_DATABASE_VERSION) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE products(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,sku TEXT NOT NULL DEFAULT '',category TEXT NOT NULL DEFAULT 'عام',unit TEXT NOT NULL DEFAULT 'حبة',cost REAL NOT NULL DEFAULT 0,price REAL NOT NULL DEFAULT 0,qty REAL NOT NULL DEFAULT 0,min_qty REAL NOT NULL DEFAULT 0,active INTEGER NOT NULL DEFAULT 1)")
         db.execSQL("CREATE TABLE product_units(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id INTEGER NOT NULL,unit_name TEXT NOT NULL,factor REAL NOT NULL DEFAULT 1,price REAL NOT NULL DEFAULT 0,barcode TEXT NOT NULL DEFAULT '',FOREIGN KEY(product_id) REFERENCES products(id))")
@@ -45,6 +48,9 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         db.execSQL("CREATE INDEX idx_cash_party_date ON cash_entries(party_id,created_at)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(created_at)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_product_units_pid ON product_units(product_id)")
+        installSyncInfrastructure(db)
+        installSyncPayloadInfrastructure(db)
+        installSyncRuntimeInfrastructure(db)
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -52,10 +58,19 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         db.setForeignKeyConstraintsEnabled(true)
     }
 
+    private fun addColumnIfMissing(db: SQLiteDatabase, table: String, column: String, definition: String) {
+        val columns = db.rawQuery("PRAGMA table_info(`$table`)", null).use { cursor ->
+            buildSet {
+                while (cursor.moveToNext()) add(cursor.getString(cursor.getColumnIndexOrThrow("name")))
+            }
+        }
+        if (column !in columns) db.execSQL("ALTER TABLE `$table` ADD COLUMN `$column` $definition")
+    }
+
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
-            runCatching { db.execSQL("ALTER TABLE cash_entries ADD COLUMN party_id INTEGER") }
-            runCatching { db.execSQL("ALTER TABLE cash_entries ADD COLUMN party_type TEXT") }
+            addColumnIfMissing(db, "cash_entries", "party_id", "INTEGER")
+            addColumnIfMissing(db, "cash_entries", "party_type", "TEXT")
             db.execSQL("""
                 UPDATE cash_entries
                 SET party_id = (SELECT i.party_id FROM invoices i WHERE i.id = cash_entries.source_id),
@@ -87,8 +102,8 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(created_at)")
         }
         if (oldVersion < 5) {
-            runCatching { db.execSQL("ALTER TABLE products ADD COLUMN category TEXT NOT NULL DEFAULT 'عام'") }
-            runCatching { db.execSQL("ALTER TABLE invoice_items ADD COLUMN unit_name TEXT NOT NULL DEFAULT ''") }
+            addColumnIfMissing(db, "products", "category", "TEXT NOT NULL DEFAULT 'عام'")
+            addColumnIfMissing(db, "invoice_items", "unit_name", "TEXT NOT NULL DEFAULT ''")
             db.execSQL("CREATE TABLE IF NOT EXISTS product_units(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id INTEGER NOT NULL,unit_name TEXT NOT NULL,factor REAL NOT NULL DEFAULT 1,price REAL NOT NULL DEFAULT 0,barcode TEXT NOT NULL DEFAULT '',FOREIGN KEY(product_id) REFERENCES products(id))")
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_product_units_pid ON product_units(product_id)")
         }
@@ -100,15 +115,17 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
             db.execSQL("CREATE TABLE IF NOT EXISTS party_balances(party_id INTEGER NOT NULL,currency_code TEXT NOT NULL,balance REAL NOT NULL DEFAULT 0,PRIMARY KEY(party_id,currency_code),FOREIGN KEY(party_id) REFERENCES parties(id) ON DELETE CASCADE)")
             db.execSQL("INSERT OR IGNORE INTO party_balances(party_id,currency_code,balance) SELECT id,'YER',balance FROM parties")
             listOf(
-                "ALTER TABLE invoices ADD COLUMN currency_code TEXT NOT NULL DEFAULT 'YER'",
-                "ALTER TABLE invoices ADD COLUMN exchange_rate REAL NOT NULL DEFAULT 1",
-                "ALTER TABLE cash_entries ADD COLUMN currency_code TEXT NOT NULL DEFAULT 'YER'",
-                "ALTER TABLE cash_entries ADD COLUMN exchange_rate REAL NOT NULL DEFAULT 1",
-                "ALTER TABLE journal_entries ADD COLUMN currency_code TEXT NOT NULL DEFAULT 'YER'",
-                "ALTER TABLE journal_entries ADD COLUMN exchange_rate REAL NOT NULL DEFAULT 1",
-                "ALTER TABLE expenses ADD COLUMN currency_code TEXT NOT NULL DEFAULT 'YER'",
-                "ALTER TABLE expenses ADD COLUMN exchange_rate REAL NOT NULL DEFAULT 1"
-            ).forEach { sql -> runCatching { db.execSQL(sql) } }
+                Triple("invoices", "currency_code", "TEXT NOT NULL DEFAULT 'YER'"),
+                Triple("invoices", "exchange_rate", "REAL NOT NULL DEFAULT 1"),
+                Triple("cash_entries", "currency_code", "TEXT NOT NULL DEFAULT 'YER'"),
+                Triple("cash_entries", "exchange_rate", "REAL NOT NULL DEFAULT 1"),
+                Triple("journal_entries", "currency_code", "TEXT NOT NULL DEFAULT 'YER'"),
+                Triple("journal_entries", "exchange_rate", "REAL NOT NULL DEFAULT 1"),
+                Triple("expenses", "currency_code", "TEXT NOT NULL DEFAULT 'YER'"),
+                Triple("expenses", "exchange_rate", "REAL NOT NULL DEFAULT 1")
+            ).forEach { (table, column, definition) ->
+                addColumnIfMissing(db, table, column, definition)
+            }
             db.execSQL("UPDATE cash_accounts SET balance=(SELECT COALESCE(SUM(CASE WHEN type='IN' THEN amount ELSE -amount END),0) FROM cash_entries WHERE currency_code='YER') WHERE currency_code='YER'")
         }
         if (oldVersion < 7) {
@@ -121,7 +138,432 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         if (oldVersion < 9) {
             db.execSQL("CREATE TABLE IF NOT EXISTS journal_vouchers(id INTEGER PRIMARY KEY AUTOINCREMENT,number TEXT NOT NULL UNIQUE,description TEXT NOT NULL,reference TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL)")
         }
+        if (oldVersion < 10) {
+            installSyncInfrastructure(db)
+        }
+        if (oldVersion < 11) {
+            installSyncPayloadInfrastructure(db)
+        }
+        if (oldVersion < 12) installSyncRuntimeInfrastructure(db)
+        if (oldVersion < 13) {
+            installSyncPayloadInfrastructure(db)
+            installSyncRuntimeInfrastructure(db)
+        }
+        if (oldVersion < 14) {
+            // Recreate payload triggers with the real accounting types and repair queued snapshots
+            // created by earlier versions where RECEIVABLE/PAYABLE account UUIDs were omitted.
+            installSyncPayloadInfrastructure(db)
+            repairOpeningBalanceSyncRefs(db)
+        }
+        if (oldVersion < 15) {
+            // Explicitly distinguish a local placeholder identity from a confirmed cloud link.
+            val organizationColumns = mutableSetOf<String>()
+            db.rawQuery("PRAGMA table_info(organization_profile)", null).use { c ->
+                while (c.moveToNext()) organizationColumns += c.getString(c.getColumnIndexOrThrow("name"))
+            }
+            if ("cloud_linked" !in organizationColumns) {
+                db.execSQL("ALTER TABLE organization_profile ADD COLUMN cloud_linked INTEGER NOT NULL DEFAULT 0")
+            }
+            // A store name alone is not evidence of a cloud link.
+            db.execSQL("""UPDATE organization_profile SET cloud_linked=1
+                WHERE id=1 AND (EXISTS(SELECT 1 FROM sync_outbox WHERE status='SENT')
+                    OR EXISTS(SELECT 1 FROM sync_entity_versions)
+                    OR EXISTS(SELECT 1 FROM sync_inbox)
+                    OR EXISTS(SELECT 1 FROM sync_runtime WHERE pull_cursor>0 OR last_sync_at<>''))""")
+        }
     }
+
+    private fun repairOpeningBalanceSyncRefs(db: SQLiteDatabase) {
+        db.execSQL("""
+            UPDATE sync_outbox
+            SET payload=json_set(payload, '$._sync_refs', json_object(
+                'account_id', CASE
+                    WHEN json_extract(payload, '$.account_id') IS NULL THEN NULL
+                    WHEN json_extract(payload, '$.account_type')='INVENTORY' THEN (
+                        SELECT sync_uuid FROM products
+                        WHERE id=CAST(json_extract(sync_outbox.payload, '$.account_id') AS INTEGER)
+                    )
+                    WHEN json_extract(payload, '$.account_type') IN ('RECEIVABLE','PAYABLE','CUSTOMER','SUPPLIER') THEN (
+                        SELECT sync_uuid FROM parties
+                        WHERE id=CAST(json_extract(sync_outbox.payload, '$.account_id') AS INTEGER)
+                    )
+                    ELSE NULL
+                END
+            ))
+            WHERE entity_table='annual_opening_balances'
+              AND operation<>'DELETE'
+              AND status IN ('PENDING','FAILED')
+        """.trimIndent())
+    }
+
+    /**
+     * Local-first synchronization foundation. This migration is additive: existing rows and
+     * financial balances are preserved. Network delivery is deliberately handled by a later
+     * authenticated sync client; this table is a durable transactional outbox, not a server.
+     */
+    private fun installSyncInfrastructure(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS organization_profile(id INTEGER PRIMARY KEY CHECK(id=1), organization_uuid TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, cloud_linked INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS sync_installation(id INTEGER PRIMARY KEY CHECK(id=1), device_uuid TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS sync_outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, event_uuid TEXT NOT NULL UNIQUE, entity_table TEXT NOT NULL, entity_uuid TEXT NOT NULL, operation TEXT NOT NULL CHECK(operation IN ('INSERT','UPDATE','DELETE')), created_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING','SENT','FAILED')), attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '')")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_sync_outbox_pending ON sync_outbox(status,id)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS sync_conflicts(id INTEGER PRIMARY KEY AUTOINCREMENT, entity_table TEXT NOT NULL, entity_uuid TEXT NOT NULL, local_payload TEXT NOT NULL DEFAULT '', remote_payload TEXT NOT NULL DEFAULT '', detected_at TEXT NOT NULL, resolution TEXT NOT NULL DEFAULT 'OPEN')")
+
+        val tables = listOf(
+            "products" to "id", "product_units" to "id", "parties" to "id",
+            "invoices" to "id", "invoice_items" to "id", "stock_movements" to "id",
+            "cash_entries" to "id", "journal_entries" to "id", "journal_vouchers" to "id",
+            "expenses" to "id", "currencies" to "code", "cash_accounts" to "currency_code",
+            "party_balances" to "party_id || ':' || currency_code",
+            "annual_closings" to "fiscal_year", "annual_opening_balances" to "id"
+        )
+        val uuidExpr = "lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))),2) || '-' || substr('89ab',(random() & 3) + 1,1) || substr(lower(hex(randomblob(2))),2) || '-' || lower(hex(randomblob(6)))"
+        tables.forEach { (table, keyExpression) ->
+            val columns = mutableSetOf<String>()
+            db.rawQuery("PRAGMA table_info(`$table`)", null).use { c ->
+                val nameIndex = c.getColumnIndex("name")
+                while (c.moveToNext()) columns += c.getString(nameIndex)
+            }
+            if ("sync_uuid" !in columns) db.execSQL("ALTER TABLE `$table` ADD COLUMN sync_uuid TEXT")
+            db.execSQL("UPDATE `$table` SET sync_uuid=$uuidExpr WHERE sync_uuid IS NULL OR sync_uuid=''")
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_${table}_sync_uuid ON `$table`(sync_uuid)")
+
+            listOf("INSERT", "UPDATE", "DELETE").forEach { operation ->
+                val trigger = "trg_sync_${table}_${operation.lowercase(Locale.US)}"
+                val newKeyExpression = if (table == "party_balances") "NEW.party_id || ':' || NEW.currency_code" else "NEW.$keyExpression"
+                val oldKeyExpression = if (table == "party_balances") "OLD.party_id || ':' || OLD.currency_code" else "OLD.$keyExpression"
+                db.execSQL("DROP TRIGGER IF EXISTS `$trigger`")
+                val triggerSql = when (operation) {
+                    "INSERT" -> """
+                        CREATE TRIGGER `$trigger` AFTER INSERT ON `$table`
+                        BEGIN
+                          UPDATE `$table` SET sync_uuid=$uuidExpr
+                          WHERE rowid=NEW.rowid AND (sync_uuid IS NULL OR sync_uuid='');
+                          INSERT INTO sync_outbox(event_uuid,entity_table,entity_uuid,operation,created_at)
+                          VALUES($uuidExpr,'$table',COALESCE((SELECT sync_uuid FROM `$table` WHERE rowid=NEW.rowid),CAST($newKeyExpression AS TEXT)),'INSERT',datetime('now'));
+                        END
+                    """.trimIndent()
+                    "UPDATE" -> """
+                        CREATE TRIGGER `$trigger` AFTER UPDATE ON `$table`
+                        WHEN NEW.sync_uuid IS OLD.sync_uuid
+                        BEGIN
+                          INSERT INTO sync_outbox(event_uuid,entity_table,entity_uuid,operation,created_at)
+                          VALUES($uuidExpr,'$table',COALESCE(NEW.sync_uuid,CAST($newKeyExpression AS TEXT)),'UPDATE',datetime('now'));
+                        END
+                    """.trimIndent()
+                    else -> """
+                        CREATE TRIGGER `$trigger` AFTER DELETE ON `$table`
+                        BEGIN
+                          INSERT INTO sync_outbox(event_uuid,entity_table,entity_uuid,operation,created_at)
+                          VALUES($uuidExpr,'$table',COALESCE(OLD.sync_uuid,CAST($oldKeyExpression AS TEXT)),'DELETE',datetime('now'));
+                        END
+                    """.trimIndent()
+                }
+                db.execSQL(triggerSql)
+            }
+        }
+        val stamp = now()
+        db.execSQL("INSERT OR IGNORE INTO organization_profile(id,organization_uuid,name,created_at) VALUES(1,?,?,?)", arrayOf(UUID.randomUUID().toString(), "", stamp))
+        db.execSQL("INSERT OR IGNORE INTO sync_installation(id,device_uuid,created_at) VALUES(1,?,?)", arrayOf(UUID.randomUUID().toString(), stamp))
+    }
+
+    /**
+     * Adds immutable JSON snapshots to the local outbox. Existing rows are preserved.
+     * These snapshots are transport envelopes; the cloud layer still validates membership,
+     * permissions and optimistic versions before accepting them.
+     */
+    private fun installSyncPayloadInfrastructure(db: SQLiteDatabase) {
+        val additions = listOf(
+            "payload TEXT NOT NULL DEFAULT '{}'",
+            "organization_uuid TEXT NOT NULL DEFAULT ''",
+            "device_uuid TEXT NOT NULL DEFAULT ''",
+            "actor_user_id TEXT NOT NULL DEFAULT ''"
+        )
+        val existing = mutableSetOf<String>()
+        db.rawQuery("PRAGMA table_info(sync_outbox)", null).use { c ->
+            while (c.moveToNext()) existing += c.getString(c.getColumnIndexOrThrow("name"))
+        }
+        additions.forEach { definition ->
+            val column = definition.substringBefore(' ')
+            if (column !in existing) db.execSQL("ALTER TABLE sync_outbox ADD COLUMN $definition")
+        }
+
+        val tables = listOf(
+            "products" to "id", "product_units" to "id", "parties" to "id",
+            "invoices" to "id", "invoice_items" to "id", "stock_movements" to "id",
+            "cash_entries" to "id", "journal_entries" to "id", "journal_vouchers" to "id",
+            "expenses" to "id", "currencies" to "code", "cash_accounts" to "currency_code",
+            "party_balances" to "party_id || ':' || currency_code",
+            "annual_closings" to "fiscal_year", "annual_opening_balances" to "id"
+        )
+        val uuidExpr = "lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))),2) || '-' || substr('89ab',(random() & 3) + 1,1) || substr(lower(hex(randomblob(2))),2) || '-' || lower(hex(randomblob(6)))"
+        tables.forEach { (table, keyExpression) ->
+            val columns = mutableListOf<String>()
+            db.rawQuery("PRAGMA table_info(`$table`)", null).use { c ->
+                val ix = c.getColumnIndexOrThrow("name")
+                while (c.moveToNext()) columns += c.getString(ix)
+            }
+            val jsonCurrent = columns.flatMap { listOf("'${it.replace("'", "''")}'", "`$it`") }.joinToString(",")
+            val jsonNew = columns.flatMap { listOf("'${it.replace("'", "''")}'", "NEW.`$it`") }.joinToString(",")
+            val jsonOld = columns.flatMap { listOf("'${it.replace("'", "''")}'", "OLD.`$it`") }.joinToString(",")
+            fun refs(alias: String): String {
+                val mappings = when (table) {
+                    "product_units" -> listOf("product_id" to "products")
+                    "invoices" -> listOf("party_id" to "parties", "product_id" to "products")
+                    "invoice_items" -> listOf("invoice_id" to "invoices", "product_id" to "products")
+                    "stock_movements" -> listOf("product_id" to "products")
+                    "cash_entries" -> listOf("party_id" to "parties")
+                    "party_balances" -> listOf("party_id" to "parties")
+                    else -> emptyList()
+                }
+                val result = mappings.flatMap { (column, parent) ->
+                    listOf("'$column'", "(SELECT sync_uuid FROM `$parent` WHERE id=$alias.`$column`)")
+                }.toMutableList()
+                if (table == "annual_opening_balances") {
+                    result += "'account_id'"
+                    result += "CASE WHEN $alias.account_id IS NULL THEN NULL WHEN $alias.account_type='INVENTORY' THEN (SELECT sync_uuid FROM products WHERE id=$alias.account_id) WHEN $alias.account_type IN ('RECEIVABLE','PAYABLE','CUSTOMER','SUPPLIER') THEN (SELECT sync_uuid FROM parties WHERE id=$alias.account_id) ELSE NULL END"
+                }
+                if (table in setOf("stock_movements", "cash_entries", "journal_entries")) {
+                    val sourceUuid = when (table) {
+                        "stock_movements" -> "CASE WHEN $alias.source IN ('SALE','PURCHASE') THEN (SELECT sync_uuid FROM invoices WHERE id=$alias.source_id) WHEN $alias.source IN ('OPENING','ADJUSTMENT') THEN (SELECT sync_uuid FROM products WHERE id=$alias.source_id) END"
+                        "cash_entries" -> "CASE WHEN $alias.source IN ('SALE','PURCHASE') THEN (SELECT sync_uuid FROM invoices WHERE id=$alias.source_id) WHEN $alias.source='SETTLEMENT' THEN (SELECT sync_uuid FROM parties WHERE id=$alias.source_id) WHEN $alias.source='EXPENSE' THEN (SELECT sync_uuid FROM expenses WHERE id=$alias.source_id) END"
+                        else -> "CASE WHEN $alias.source IN ('INVOICE_SALE','INVOICE_PURCHASE') THEN (SELECT sync_uuid FROM invoices WHERE id=$alias.source_id) WHEN $alias.source='EXPENSE' THEN (SELECT sync_uuid FROM expenses WHERE id=$alias.source_id) WHEN $alias.source='CASH_MANUAL' THEN (SELECT sync_uuid FROM cash_entries WHERE id=$alias.source_id) WHEN $alias.source='MANUAL_VOUCHER' THEN (SELECT sync_uuid FROM journal_vouchers WHERE id=$alias.source_id) WHEN $alias.source IN ('OPENING_STOCK','PRODUCT_ADJUSTMENT') THEN (SELECT sync_uuid FROM products WHERE id=$alias.source_id) END"
+                    }
+                    result += "'source_id'"
+                    result += "CASE WHEN COALESCE($alias.source_id,0)=0 THEN NULL ELSE $sourceUuid END"
+                }
+                return result.joinToString(",")
+            }
+            listOf("INSERT", "UPDATE", "DELETE").forEach { operation ->
+                val trigger = "trg_sync_${table}_${operation.lowercase(Locale.US)}"
+                val newKeyExpression = if (table == "party_balances") "NEW.party_id || ':' || NEW.currency_code" else "NEW.$keyExpression"
+                val oldKeyExpression = if (table == "party_balances") "OLD.party_id || ':' || OLD.currency_code" else "OLD.$keyExpression"
+                db.execSQL("DROP TRIGGER IF EXISTS `$trigger`")
+                val sql = when (operation) {
+                    "INSERT" -> """
+                        CREATE TRIGGER `$trigger` AFTER INSERT ON `$table`
+                        BEGIN
+                          UPDATE `$table` SET sync_uuid=$uuidExpr WHERE rowid=NEW.rowid AND (sync_uuid IS NULL OR sync_uuid='');
+                          INSERT INTO sync_outbox(event_uuid,entity_table,entity_uuid,operation,created_at,payload,organization_uuid,device_uuid)
+                          SELECT $uuidExpr,'$table',sync_uuid,'INSERT',datetime('now'),json_set(json_object($jsonCurrent),'$._sync_refs',json_object(${refs("t")})),
+                            COALESCE((SELECT organization_uuid FROM organization_profile WHERE id=1),''),
+                            COALESCE((SELECT device_uuid FROM sync_installation WHERE id=1),'')
+                          FROM `$table` t WHERE rowid=NEW.rowid AND COALESCE((SELECT applying FROM sync_apply_state WHERE id=1),0)=0;
+                        END
+                    """.trimIndent()
+                    "UPDATE" -> """
+                        CREATE TRIGGER `$trigger` AFTER UPDATE ON `$table`
+                        WHEN NEW.sync_uuid IS OLD.sync_uuid AND COALESCE((SELECT applying FROM sync_apply_state WHERE id=1),0)=0
+                        BEGIN
+                          INSERT INTO sync_outbox(event_uuid,entity_table,entity_uuid,operation,created_at,payload,organization_uuid,device_uuid)
+                          VALUES($uuidExpr,'$table',COALESCE(NEW.sync_uuid,CAST($newKeyExpression AS TEXT)),'UPDATE',datetime('now'),json_set(json_object($jsonNew),'$._sync_refs',json_object(${refs("NEW")})),
+                            COALESCE((SELECT organization_uuid FROM organization_profile WHERE id=1),''),
+                            COALESCE((SELECT device_uuid FROM sync_installation WHERE id=1),''));
+                        END
+                    """.trimIndent()
+                    else -> """
+                        CREATE TRIGGER `$trigger` AFTER DELETE ON `$table`
+                        WHEN COALESCE((SELECT applying FROM sync_apply_state WHERE id=1),0)=0
+                        BEGIN
+                          INSERT INTO sync_outbox(event_uuid,entity_table,entity_uuid,operation,created_at,payload,organization_uuid,device_uuid)
+                          VALUES($uuidExpr,'$table',COALESCE(OLD.sync_uuid,CAST($oldKeyExpression AS TEXT)),'DELETE',datetime('now'),json_set(json_object($jsonOld),'$._sync_refs',json_object(${refs("OLD")})),
+                            COALESCE((SELECT organization_uuid FROM organization_profile WHERE id=1),''),
+                            COALESCE((SELECT device_uuid FROM sync_installation WHERE id=1),''));
+                        END
+                    """.trimIndent()
+                }
+                db.execSQL(sql)
+            }
+        }
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_sync_outbox_org_device ON sync_outbox(organization_uuid,device_uuid,id)")
+    }
+
+
+    private fun installSyncRuntimeInfrastructure(db: SQLiteDatabase) {
+        val cols = mutableSetOf<String>()
+        db.rawQuery("PRAGMA table_info(sync_outbox)", null).use { c ->
+            while (c.moveToNext()) cols += c.getString(c.getColumnIndexOrThrow("name"))
+        }
+        if ("base_version" !in cols) db.execSQL("ALTER TABLE sync_outbox ADD COLUMN base_version INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("CREATE TABLE IF NOT EXISTS sync_entity_versions(entity_table TEXT NOT NULL,entity_uuid TEXT NOT NULL,version INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(entity_table,entity_uuid))")
+        db.execSQL("CREATE TABLE IF NOT EXISTS sync_apply_state(id INTEGER PRIMARY KEY CHECK(id=1),applying INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("INSERT OR IGNORE INTO sync_apply_state(id,applying) VALUES(1,0)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS sync_inbox(remote_id INTEGER PRIMARY KEY,event_uuid TEXT NOT NULL UNIQUE,payload TEXT NOT NULL,received_at TEXT NOT NULL,applied INTEGER NOT NULL DEFAULT 0,apply_error TEXT NOT NULL DEFAULT '')")
+        db.execSQL("CREATE TABLE IF NOT EXISTS sync_runtime(id INTEGER PRIMARY KEY CHECK(id=1),pull_cursor INTEGER NOT NULL DEFAULT 0,last_sync_at TEXT NOT NULL DEFAULT '',last_error TEXT NOT NULL DEFAULT '')")
+        db.execSQL("INSERT OR IGNORE INTO sync_runtime(id,pull_cursor) VALUES(1,0)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_sync_inbox_pending ON sync_inbox(applied,remote_id)")
+    }
+
+    fun syncRuntimeSummary(): String {
+        val d = readableDatabase
+        fun count(sql: String) = d.rawQuery(sql, null).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+        val pending = count("SELECT COUNT(*) FROM sync_outbox WHERE status IN ('PENDING','FAILED')")
+        val permissionDenied = count("SELECT COUNT(*) FROM sync_outbox WHERE status='FAILED' AND last_error='ENTITY_PERMISSION_DENIED'")
+        val received = count("SELECT COUNT(*) FROM sync_inbox WHERE applied=0")
+        val blocked = count("SELECT COUNT(*) FROM sync_inbox WHERE applied=0 AND apply_error<>''")
+        val conflicts = count("SELECT COUNT(*) FROM sync_conflicts WHERE resolution='OPEN'")
+        val blockedReason = d.rawQuery("SELECT apply_error FROM sync_inbox WHERE applied=0 AND apply_error<>'' ORDER BY remote_id LIMIT 1", null).use { if (it.moveToFirst()) it.getString(0) else "" }
+        val accountMismatch = d.rawQuery("SELECT last_error FROM sync_runtime WHERE id=1", null).use {
+            if (it.moveToFirst()) it.getString(0) in setOf("LOCAL_CLOUD_ORGANIZATION_MISMATCH", "ACTIVE_MEMBERSHIP_REQUIRED") else false
+        }
+        val cursor = d.rawQuery("SELECT pull_cursor FROM sync_runtime WHERE id=1", null).use { if (it.moveToFirst()) it.getLong(0) else 0L }
+        val reason = if (blockedReason.isBlank()) "" else " — سبب التوقف: $blockedReason"
+        val accountReason = if (accountMismatch) " — أوقف الرفع: تحقق من تطابق الحساب والمنشأة المرتبطة" else ""
+        return "بانتظار الرفع: $pending (منها $permissionDenied مرفوضة بصلاحيات الحساب) — أحداث مستلمة: $received (منها $blocked متوقفة بسبب علاقة أو تعارض)$reason$accountReason — تعارضات تحتاج مراجعة: $conflicts — مؤشر السحابة: $cursor"
+    }
+
+    fun seedInitialSyncOutbox() {
+        val db = writableDatabase
+        val eventUuidExpr = "lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))),2) || '-' || substr('89ab',(random() & 3) + 1,1) || substr(lower(hex(randomblob(2))),2) || '-' || lower(hex(randomblob(6)))"
+        db.beginTransaction()
+        try {
+            val tables = listOf("products","product_units","parties","invoices","invoice_items","stock_movements","cash_entries","journal_entries","journal_vouchers","expenses","currencies","cash_accounts","party_balances","annual_closings","annual_opening_balances")
+            for (table in tables) {
+                val columns = mutableListOf<String>()
+                db.rawQuery("PRAGMA table_info(`$table`)", null).use { c -> while (c.moveToNext()) columns += c.getString(c.getColumnIndexOrThrow("name")) }
+                if (columns.isEmpty() || "sync_uuid" !in columns) continue
+                val json = columns.flatMap { listOf("'${it.replace("'", "''")}'", "`$it`") }.joinToString(",")
+                val refs = when (table) {
+                    "product_units" -> "'product_id',(SELECT sync_uuid FROM products WHERE id=t.product_id)"
+                    "invoices" -> "'party_id',(SELECT sync_uuid FROM parties WHERE id=t.party_id),'product_id',(SELECT sync_uuid FROM products WHERE id=t.product_id)"
+                    "invoice_items" -> "'invoice_id',(SELECT sync_uuid FROM invoices WHERE id=t.invoice_id),'product_id',(SELECT sync_uuid FROM products WHERE id=t.product_id)"
+                    "stock_movements" -> "'product_id',(SELECT sync_uuid FROM products WHERE id=t.product_id),'source_id',CASE WHEN t.source_id=0 THEN NULL WHEN t.source IN ('SALE','PURCHASE') THEN (SELECT sync_uuid FROM invoices WHERE id=t.source_id) WHEN t.source IN ('OPENING','ADJUSTMENT') THEN (SELECT sync_uuid FROM products WHERE id=t.source_id) END"
+                    "cash_entries" -> "'party_id',(SELECT sync_uuid FROM parties WHERE id=t.party_id),'source_id',CASE WHEN t.source_id=0 THEN NULL WHEN t.source IN ('SALE','PURCHASE') THEN (SELECT sync_uuid FROM invoices WHERE id=t.source_id) WHEN t.source='SETTLEMENT' THEN (SELECT sync_uuid FROM parties WHERE id=t.source_id) WHEN t.source='EXPENSE' THEN (SELECT sync_uuid FROM expenses WHERE id=t.source_id) END"
+                    "journal_entries" -> "'source_id',CASE WHEN t.source_id=0 THEN NULL WHEN t.source IN ('INVOICE_SALE','INVOICE_PURCHASE') THEN (SELECT sync_uuid FROM invoices WHERE id=t.source_id) WHEN t.source='EXPENSE' THEN (SELECT sync_uuid FROM expenses WHERE id=t.source_id) WHEN t.source='CASH_MANUAL' THEN (SELECT sync_uuid FROM cash_entries WHERE id=t.source_id) WHEN t.source='MANUAL_VOUCHER' THEN (SELECT sync_uuid FROM journal_vouchers WHERE id=t.source_id) WHEN t.source IN ('OPENING_STOCK','PRODUCT_ADJUSTMENT') THEN (SELECT sync_uuid FROM products WHERE id=t.source_id) END"
+                    "party_balances" -> "'party_id',(SELECT sync_uuid FROM parties WHERE id=t.party_id)"
+                    "annual_opening_balances" -> "'account_id',CASE WHEN t.account_id IS NULL THEN NULL WHEN t.account_type='INVENTORY' THEN (SELECT sync_uuid FROM products WHERE id=t.account_id) WHEN t.account_type IN ('RECEIVABLE','PAYABLE','CUSTOMER','SUPPLIER') THEN (SELECT sync_uuid FROM parties WHERE id=t.account_id) ELSE NULL END"
+                    else -> ""
+                }
+                val payload = "json_set(json_object($json),'\$._sync_refs',json_object($refs))"
+                val legacyRefs = when (table) {
+                    "product_units" -> "'product_id',(SELECT sync_uuid FROM products WHERE id=CAST(json_extract(sync_outbox.payload,'\$.product_id') AS INTEGER))"
+                    "invoices" -> "'party_id',(SELECT sync_uuid FROM parties WHERE id=CAST(json_extract(sync_outbox.payload,'\$.party_id') AS INTEGER)),'product_id',(SELECT sync_uuid FROM products WHERE id=CAST(json_extract(sync_outbox.payload,'\$.product_id') AS INTEGER))"
+                    "invoice_items" -> "'invoice_id',(SELECT sync_uuid FROM invoices WHERE id=CAST(json_extract(sync_outbox.payload,'\$.invoice_id') AS INTEGER)),'product_id',(SELECT sync_uuid FROM products WHERE id=CAST(json_extract(sync_outbox.payload,'\$.product_id') AS INTEGER))"
+                    "stock_movements" -> "'product_id',(SELECT sync_uuid FROM products WHERE id=CAST(json_extract(sync_outbox.payload,'\$.product_id') AS INTEGER)),'source_id',CASE WHEN json_extract(sync_outbox.payload,'\$.source') IN ('SALE','PURCHASE') THEN (SELECT sync_uuid FROM invoices WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) WHEN json_extract(sync_outbox.payload,'\$.source') IN ('OPENING','ADJUSTMENT') THEN (SELECT sync_uuid FROM products WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) END"
+                    "cash_entries" -> "'party_id',(SELECT sync_uuid FROM parties WHERE id=CAST(json_extract(sync_outbox.payload,'\$.party_id') AS INTEGER)),'source_id',CASE WHEN json_extract(sync_outbox.payload,'\$.source') IN ('SALE','PURCHASE') THEN (SELECT sync_uuid FROM invoices WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) WHEN json_extract(sync_outbox.payload,'\$.source')='SETTLEMENT' THEN (SELECT sync_uuid FROM parties WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) WHEN json_extract(sync_outbox.payload,'\$.source')='EXPENSE' THEN (SELECT sync_uuid FROM expenses WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) END"
+                    "journal_entries" -> "'source_id',CASE WHEN json_extract(sync_outbox.payload,'\$.source') IN ('INVOICE_SALE','INVOICE_PURCHASE') THEN (SELECT sync_uuid FROM invoices WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) WHEN json_extract(sync_outbox.payload,'\$.source')='EXPENSE' THEN (SELECT sync_uuid FROM expenses WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) WHEN json_extract(sync_outbox.payload,'\$.source')='CASH_MANUAL' THEN (SELECT sync_uuid FROM cash_entries WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) WHEN json_extract(sync_outbox.payload,'\$.source')='MANUAL_VOUCHER' THEN (SELECT sync_uuid FROM journal_vouchers WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) WHEN json_extract(sync_outbox.payload,'\$.source') IN ('OPENING_STOCK','PRODUCT_ADJUSTMENT') THEN (SELECT sync_uuid FROM products WHERE id=CAST(json_extract(sync_outbox.payload,'\$.source_id') AS INTEGER)) END"
+                    "party_balances" -> "'party_id',(SELECT sync_uuid FROM parties WHERE id=CAST(json_extract(sync_outbox.payload,'\$.party_id') AS INTEGER))"
+                    "annual_opening_balances" -> "'account_id',CASE WHEN json_extract(sync_outbox.payload,'\$.account_id') IS NULL THEN NULL WHEN json_extract(sync_outbox.payload,'\$.account_type')='INVENTORY' THEN (SELECT sync_uuid FROM products WHERE id=CAST(json_extract(sync_outbox.payload,'\$.account_id') AS INTEGER)) WHEN json_extract(sync_outbox.payload,'\$.account_type') IN ('RECEIVABLE','PAYABLE','CUSTOMER','SUPPLIER') THEN (SELECT sync_uuid FROM parties WHERE id=CAST(json_extract(sync_outbox.payload,'\$.account_id') AS INTEGER)) ELSE NULL END"
+                    else -> ""
+                }
+                if (legacyRefs.isNotBlank()) {
+                    db.execSQL("""UPDATE sync_outbox
+                        SET payload=json_set(payload,'$._sync_refs',json_object($legacyRefs))
+                        WHERE entity_table='$table' AND operation<>'DELETE'
+                          AND status IN ('PENDING','FAILED')
+                          AND json_type(payload,'$._sync_refs') IS NULL""")
+                }
+                val snapshotKey = when (table) {
+                    "currencies" -> "code"
+                    "cash_accounts" -> "currency_code"
+                    "party_balances" -> "party_id"
+                    "annual_closings" -> "fiscal_year"
+                    else -> "id"
+                }
+                db.execSQL("""INSERT INTO sync_outbox(event_uuid,entity_table,entity_uuid,operation,created_at,payload,organization_uuid,device_uuid,base_version)
+                    SELECT $eventUuidExpr,'$table',t.sync_uuid,
+                      CASE WHEN COALESCE((SELECT version FROM sync_entity_versions v WHERE v.entity_table='$table' AND v.entity_uuid=t.sync_uuid),0)=0 THEN 'INSERT' ELSE 'UPDATE' END,
+                      datetime('now'),$payload,
+                      (SELECT organization_uuid FROM organization_profile WHERE id=1),
+                      (SELECT device_uuid FROM sync_installation WHERE id=1),
+                      COALESCE((SELECT version FROM sync_entity_versions v WHERE v.entity_table='$table' AND v.entity_uuid=t.sync_uuid),0)
+                    FROM `$table` t
+                    WHERE EXISTS(SELECT 1 FROM sync_outbox o WHERE o.entity_table='$table' AND o.entity_uuid=t.sync_uuid
+                      AND o.status IN ('PENDING','FAILED')
+                      AND o.id=(SELECT MAX(x.id) FROM sync_outbox x WHERE x.entity_table='$table' AND x.entity_uuid=t.sync_uuid AND x.status IN ('PENDING','FAILED'))
+                          AND json_type(o.payload,'$.$snapshotKey') IS NULL)""")
+                db.execSQL("""INSERT INTO sync_outbox(event_uuid,entity_table,entity_uuid,operation,created_at,payload,organization_uuid,device_uuid,base_version)
+                    SELECT $eventUuidExpr,'$table',sync_uuid,'INSERT',datetime('now'),$payload,
+                    (SELECT organization_uuid FROM organization_profile WHERE id=1),(SELECT device_uuid FROM sync_installation WHERE id=1),0
+                    FROM `$table` t WHERE NOT EXISTS(SELECT 1 FROM sync_outbox o WHERE o.entity_table='$table' AND o.entity_uuid=t.sync_uuid)""")
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    /** Number of local changes waiting for a future authenticated sync worker. */
+    /** Stores the cloud organization identity used by local outbox triggers. */
+    fun setOrganizationProfile(organizationUuid: String, name: String) {
+        require(organizationUuid.matches(Regex("^[0-9a-fA-F-]{36}$"))) { "معرّف المنشأة غير صالح" }
+        val target = organizationUuid.lowercase(Locale.US)
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            var previous = ""
+            var linked = false
+            db.rawQuery("SELECT organization_uuid,cloud_linked FROM organization_profile WHERE id=1", null).use { c ->
+                if (c.moveToFirst()) { previous = c.getString(0); linked = c.getInt(1) == 1 }
+            }
+            require(!linked || previous.equals(target, ignoreCase = true)) {
+                "هذه القاعدة مرتبطة سحابياً بمنشأة أخرى؛ لن ننقل أحداثها إلى منشأة مختلفة"
+            }
+            if (!linked && previous.isNotBlank() && !previous.equals(target, ignoreCase = true)) {
+                // Only re-tag unsent events from the local placeholder. Sent history is immutable.
+                db.execSQL("UPDATE sync_outbox SET organization_uuid=? WHERE organization_uuid=? AND status IN ('PENDING','FAILED')",
+                    arrayOf(target, previous))
+            }
+            db.execSQL("UPDATE organization_profile SET organization_uuid=?,name=?,cloud_linked=1 WHERE id=1",
+                arrayOf(target, name.trim()))
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    /** Marks a legacy installation linked only after the signed-in account proves the exact same org. */
+    fun confirmExistingCloudLink(organizationUuid: String): Boolean {
+        val db = writableDatabase
+        var matched = false
+        db.beginTransaction()
+        try {
+            db.rawQuery("SELECT organization_uuid FROM organization_profile WHERE id=1", null).use { c ->
+                matched = c.moveToFirst() && c.getString(0).equals(organizationUuid, ignoreCase = true)
+            }
+            if (matched) db.execSQL("UPDATE organization_profile SET cloud_linked=1 WHERE id=1")
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        return matched
+    }
+
+    fun isCloudLinked(): Boolean = readableDatabase.rawQuery(
+        "SELECT cloud_linked FROM organization_profile WHERE id=1", null
+    ).use { it.moveToFirst() && it.getInt(0) == 1 }
+
+    /**
+     * Existing cloud organizations may only be joined from an empty local ledger.
+     * Default currency and zero-balance cash-account rows are infrastructure, not business data.
+     */
+    fun hasLocalBusinessData(): Boolean {
+        val tables = listOf(
+            "products", "product_units", "parties", "invoices", "invoice_items",
+            "stock_movements", "cash_entries", "journal_entries", "journal_vouchers",
+            "expenses", "party_balances", "annual_closings", "annual_opening_balances"
+        )
+        val db = readableDatabase
+        val accountingRowsExist = tables.any { table ->
+            db.rawQuery("SELECT 1 FROM `$table` LIMIT 1", null).use { it.moveToFirst() }
+        }
+        if (accountingRowsExist) return true
+        val customCurrency = db.rawQuery("""SELECT 1 FROM currencies
+            WHERE code NOT IN ('YER','SAR','USD')
+               OR (code='YER' AND (name<>'ريال يمني' OR ABS(rate_to_yer-1)>0.000001 OR active<>1))
+               OR (code='SAR' AND (name<>'ريال سعودي' OR ABS(rate_to_yer-140)>0.000001 OR active<>1))
+               OR (code='USD' AND (name<>'دولار أمريكي' OR ABS(rate_to_yer-530)>0.000001 OR active<>1))
+            LIMIT 1""", null).use { it.moveToFirst() }
+        if (customCurrency) return true
+        return db.rawQuery("SELECT 1 FROM cash_accounts WHERE ABS(balance)>0.000001 LIMIT 1", null).use { it.moveToFirst() }
+    }
+
+    fun pendingSyncCount(): Int = readableDatabase.rawQuery(
+        "SELECT COUNT(*) FROM sync_outbox WHERE status IN ('PENDING','FAILED')", null
+    ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+
+    /** Stable device identifier used to distinguish locally-created records across installations. */
+    fun deviceUuid(): String = readableDatabase.rawQuery(
+        "SELECT device_uuid FROM sync_installation WHERE id=1", null
+    ).use { if (it.moveToFirst()) it.getString(0) else "" }
+
+    /** Stable organization identifier; the current product scope intentionally supports one store. */
+    fun organizationUuid(): String = readableDatabase.rawQuery(
+        "SELECT organization_uuid FROM organization_profile WHERE id=1", null
+    ).use { if (it.moveToFirst()) it.getString(0) else "" }
 
     private fun now() = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
     private fun values(block: ContentValues.() -> Unit) = ContentValues().apply(block)
@@ -160,14 +602,87 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         map
     }
 
-    fun updateCurrencyRate(code: String, rateToYer: Double) {
-        require(code in setOf("YER", "SAR", "USD"))
-        require(rateToYer > 0.0)
-        writableDatabase.update("currencies", values { put("rate_to_yer", rateToYer) }, "code=?", arrayOf(code))
+    fun currencies(includeInactive: Boolean = false): List<CurrencyInfo> = readableDatabase.rawQuery(
+        "SELECT code,name,rate_to_yer,active FROM currencies ${if (includeInactive) "" else "WHERE active=1"} ORDER BY CASE code WHEN 'YER' THEN 0 WHEN 'SAR' THEN 1 WHEN 'USD' THEN 2 ELSE 3 END,code",
+        null
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(CurrencyInfo(cursor.getString(0), cursor.getString(1), cursor.getDouble(2), cursor.getInt(3) == 1))
+        }
     }
 
-    fun currencyRate(code: String): Double = readableDatabase.rawQuery("SELECT rate_to_yer FROM currencies WHERE code=?", arrayOf(code)).use { c ->
-        if (c.moveToFirst()) c.getDouble(0) else error("العملة غير معرفة: $code")
+    fun addCurrency(code: String, name: String, rateToYer: Double) {
+        val normalizedCode = code.trim().uppercase(Locale.US)
+        require(normalizedCode.matches(Regex("^[A-Z][A-Z0-9]{2,7}$"))) { "رمز العملة يجب أن يكون من 3 إلى 8 أحرف/أرقام لاتينية ويبدأ بحرف" }
+        require(name.isNotBlank() && name.trim().length <= 60) { "أدخل اسم عملة صحيحاً (حتى 60 حرفاً)" }
+        require(rateToYer.isFinite() && rateToYer > 0.0) { "سعر الصرف يجب أن يكون رقماً موجباً وصحيحاً" }
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.insertOrThrow("currencies", null, values {
+                put("code", normalizedCode)
+                put("name", name.trim())
+                put("rate_to_yer", rateToYer)
+                put("active", 1)
+            })
+            db.insertOrThrow("cash_accounts", null, values {
+                put("currency_code", normalizedCode)
+                put("balance", 0.0)
+            })
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    fun setCurrencyActive(code: String, active: Boolean) {
+        val normalizedCode = code.trim().uppercase(Locale.US)
+        require(normalizedCode.isNotBlank()) { "رمز العملة غير صحيح" }
+        require(normalizedCode != "YER" || active) { "لا يمكن تعطيل الريال اليمني لأنه العملة الأساسية للحسابات" }
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            if (!active) {
+                val inUse = listOf(
+                    "SELECT 1 FROM invoices WHERE currency_code=? LIMIT 1",
+                    "SELECT 1 FROM cash_entries WHERE currency_code=? LIMIT 1",
+                    "SELECT 1 FROM journal_entries WHERE currency_code=? LIMIT 1",
+                    "SELECT 1 FROM expenses WHERE currency_code=? LIMIT 1",
+                    "SELECT 1 FROM party_balances WHERE currency_code=? LIMIT 1",
+                    "SELECT 1 FROM annual_opening_balances WHERE currency_code=? LIMIT 1",
+                    "SELECT 1 FROM cash_accounts WHERE currency_code=? AND ABS(balance)>0.000001 LIMIT 1"
+                ).any { sql -> db.rawQuery(sql, arrayOf(normalizedCode)).use { it.moveToFirst() } }
+                require(!inUse) { "لا يمكن إيقاف $normalizedCode لأنها مستخدمة في حركات أو أرصدة محفوظة" }
+            }
+            val updated = db.update(
+                "currencies",
+                values { put("active", if (active) 1 else 0) },
+                "code=?",
+                arrayOf(normalizedCode)
+            )
+            check(updated == 1) { "العملة غير معرفة: $normalizedCode" }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun updateCurrencyRate(code: String, rateToYer: Double) {
+        val normalizedCode = code.trim().uppercase(Locale.US)
+        require(rateToYer.isFinite() && rateToYer > 0.0) { "سعر الصرف يجب أن يكون رقماً موجباً وصحيحاً" }
+        val updated = writableDatabase.update("currencies", values { put("rate_to_yer", rateToYer) }, "code=?", arrayOf(normalizedCode))
+        check(updated == 1) { "العملة غير معرفة: $normalizedCode" }
+    }
+
+    private fun validateCurrency(code: String, exchangeRate: Double) {
+        val normalizedCode = code.trim().uppercase(Locale.US)
+        require(normalizedCode.isNotBlank() && code == normalizedCode && exchangeRate.isFinite() && exchangeRate > 0.0) { "رمز العملة أو سعر الصرف غير صحيح" }
+        val active = readableDatabase.rawQuery("SELECT active FROM currencies WHERE code=?", arrayOf(normalizedCode)).use { cursor ->
+            cursor.moveToFirst() && cursor.getInt(0) == 1
+        }
+        require(active) { "العملة غير موجودة أو غير مفعلة: $normalizedCode" }
+    }
+
+    fun currencyRate(code: String): Double = readableDatabase.rawQuery("SELECT rate_to_yer FROM currencies WHERE code=? AND active=1", arrayOf(code.trim().uppercase(Locale.US))).use { c ->
+        if (c.moveToFirst()) c.getDouble(0) else error("العملة غير معرفة أو غير مفعلة: $code")
     }
 
     fun cashBalancesByCurrency(): Map<String, Double> = readableDatabase.rawQuery("SELECT currency_code,balance FROM cash_accounts ORDER BY currency_code", null).use { c ->
@@ -508,15 +1023,23 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
 
     fun dashboard(): Dashboard {
         val db = readableDatabase
+        val todaySales = db.scalar("SELECT COALESCE(SUM(total*exchange_rate),0) FROM invoices WHERE type='SALE' AND date(created_at)=date('now','localtime')")
+        val todayCostOfSales = db.scalar("SELECT COALESCE(SUM(cost_total),0) FROM invoices WHERE type='SALE' AND date(created_at)=date('now','localtime')")
+        val todayManualOut = db.scalar("SELECT COALESCE(SUM(amount*exchange_rate),0) FROM cash_entries WHERE type='OUT' AND source='MANUAL' AND date(created_at)=date('now','localtime')")
+        val todayRecordedExpenses = db.scalar("SELECT COALESCE(SUM(amount*exchange_rate),0) FROM expenses WHERE date(created_at)=date('now','localtime')")
+        val todayOtherIncome = db.scalar("SELECT COALESCE(SUM(amount*exchange_rate),0) FROM cash_entries WHERE type='IN' AND source='MANUAL' AND date(created_at)=date('now','localtime')")
+        val todayExpenses = todayManualOut + todayRecordedExpenses
         return Dashboard(
             stockValue = db.scalar("SELECT COALESCE(SUM(qty*cost),0) FROM products WHERE active=1"),
             cash = db.scalar("SELECT COALESCE(SUM(CASE WHEN type='IN' THEN amount*exchange_rate ELSE -amount*exchange_rate END),0) FROM cash_entries"),
-            todaySales = db.scalar("SELECT COALESCE(SUM(total*exchange_rate),0) FROM invoices WHERE type='SALE' AND date(created_at)=date('now','localtime')"),
+            todaySales = todaySales,
             customerDebt = db.scalar("SELECT COALESCE(SUM(balance),0) FROM parties WHERE type='CUSTOMER'"),
             supplierDebt = db.scalar("SELECT COALESCE(SUM(balance),0) FROM parties WHERE type='SUPPLIER'"),
             lowStock = db.scalar("SELECT COUNT(*) FROM products WHERE active=1 AND qty<=min_qty").toInt(),
             totalStockQty = db.scalar("SELECT COALESCE(SUM(qty),0) FROM products WHERE active=1"),
-            todayCreditSalesQty = db.scalar("SELECT COALESCE(SUM(qty),0) FROM invoices WHERE type='SALE' AND (total - paid) > 0.0001 AND date(created_at)=date('now','localtime')")
+            todayCreditSalesQty = db.scalar("SELECT COALESCE(SUM(qty),0) FROM invoices WHERE type='SALE' AND (total - paid) > 0.0001 AND date(created_at)=date('now','localtime')"),
+            todayExpenses = todayExpenses,
+            todayNetProfit = todaySales - todayCostOfSales - todayExpenses + todayOtherIncome
         )
     }
 
@@ -560,7 +1083,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         price: Double,
         extraUnits: List<ProductUnitDraft>
     ) {
-        require(cost >= 0 && price >= 0) {
+        require(cost.isFinite() && price.isFinite() && cost >= 0 && price >= 0) {
             "التكلفة وسعر البيع يجب أن يكونا صفراً أو أكثر"
         }
         require(price + 0.000001 >= cost) {
@@ -568,14 +1091,40 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         }
 
         extraUnits.filter { it.unitName.isNotBlank() }.forEach { unit ->
-            require(unit.factor > 0 && unit.price >= 0) {
+            require(unit.factor.isFinite() && unit.price.isFinite() && unit.factor > 0 && unit.price >= 0) {
                 "بيانات الوحدة ${unit.unitName} غير صحيحة"
             }
             val unitCost = cost * unit.factor
+            require(unitCost.isFinite()) { "تكلفة الوحدة ${unit.unitName} خارج النطاق الحسابي" }
             require(unit.price + 0.000001 >= unitCost) {
                 "مرفوض: سعر بيع ${unit.unitName} أقل من تكلفتها (${unitCost})"
             }
         }
+    }
+
+    private fun verifiedInvoiceUnit(
+        db: SQLiteDatabase,
+        productId: Long,
+        baseUnit: String,
+        line: InvoiceDraftLine
+    ): Pair<String, Double> {
+        val unitName = line.unit.trim().ifBlank { baseUnit }
+        val expectedFactor = if (unitName == baseUnit) {
+            1.0
+        } else {
+            db.rawQuery(
+                "SELECT factor FROM product_units WHERE product_id=? AND unit_name=? ORDER BY id LIMIT 1",
+                arrayOf(productId.toString(), unitName)
+            ).use { c ->
+                if (!c.moveToFirst()) error("وحدة الصنف $unitName غير معرفة لهذا المنتج")
+                c.getDouble(0)
+            }
+        }
+        require(expectedFactor.isFinite() && expectedFactor > 0.0 &&
+            line.unitFactor.isFinite() && line.unitFactor > 0.0 &&
+            kotlin.math.abs(expectedFactor - line.unitFactor) <= 0.000001
+        ) { "معامل تحويل وحدة $unitName غير مطابق لتعريف الصنف" }
+        return unitName to expectedFactor
     }
 
     fun addProduct(
@@ -590,10 +1139,11 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         extraUnits: List<ProductUnitDraft> = emptyList()
     ) {
         require(name.isNotBlank()) { "أدخل اسم الصنف" }
-        require(cost >= 0 && openingQty >= 0 && minQty >= 0) {
+        require(cost.isFinite() && openingQty.isFinite() && minQty.isFinite() && cost >= 0 && openingQty >= 0 && minQty >= 0) {
             "التكلفة والكميات يجب أن تكون صفراً أو أكثر"
         }
         validateProductPrices(cost, price, extraUnits)
+        require((openingQty * cost).isFinite()) { "قيمة المخزون الافتتاحي خارج النطاق الحسابي" }
         writableDatabase.beginTransaction()
         try {
             val db = writableDatabase
@@ -649,7 +1199,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         extraUnits: List<ProductUnitDraft> = emptyList()
     ) {
         require(name.isNotBlank()) { "أدخل اسم الصنف" }
-        require(cost >= 0 && qty >= 0 && minQty >= 0) {
+        require(cost.isFinite() && qty.isFinite() && minQty.isFinite() && cost >= 0 && qty >= 0 && minQty >= 0) {
             "التكلفة والكميات يجب أن تكون صفراً أو أكثر"
         }
         validateProductPrices(cost, price, extraUnits)
@@ -662,6 +1212,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
             }
             val oldStockValue = existing.first * existing.second
             val newStockValue = qty * cost
+            require(newStockValue.isFinite()) { "قيمة المخزون الجديدة خارج النطاق الحسابي" }
             val cleanSku = sku.trim()
             if (cleanSku.isNotEmpty()) {
                 db.rawQuery(
@@ -780,8 +1331,8 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
     ): String {
         require(type == "SALE" || type == "PURCHASE")
         require(lines.isNotEmpty()) { "أضف صنفاً واحداً على الأقل للفاتورة" }
-        require(paid >= 0) { "المبلغ المدفوع غير صحيح" }
-        require(currencyCode in setOf("YER", "SAR", "USD") && exchangeRate > 0.0) { "العملة أو سعر الصرف غير صحيح" }
+        require(paid.isFinite() && paid >= 0) { "المبلغ المدفوع غير صحيح" }
+        validateCurrency(currencyCode, exchangeRate)
 
         val invoiceLines = lines.toList()
         var invoiceNumber = ""
@@ -811,14 +1362,15 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
             val resolved = mutableListOf<ResolvedLine>()
 
             for (line in invoiceLines) {
-                require(line.qty > 0 && line.unitPrice >= 0 && line.unitFactor > 0) { "الكمية والسعر والوحدة يجب أن تكون صحيحة لكل صنف" }
+                require(line.qty.isFinite() && line.unitPrice.isFinite() && line.unitFactor.isFinite() && line.qty > 0 && line.unitPrice >= 0 && line.unitFactor > 0) { "الكمية والسعر والوحدة يجب أن تكون أرقاماً صحيحة لكل صنف" }
                 val p = db.rawQuery("SELECT name,cost,price,qty,unit FROM products WHERE id=? AND active=1", arrayOf(line.productId.toString())).use { c ->
                     if (!c.moveToFirst()) error("أحد الأصناف غير موجود")
-                    val baseQty = line.qty * line.unitFactor
+                    val (unitName, unitFactor) = verifiedInvoiceUnit(db, line.productId, c.getString(4), line)
+                    val baseQty = line.qty * unitFactor
                     ResolvedLine(
                         productId = line.productId,
                         name = c.getString(0),
-                        unitName = line.unit.ifBlank { c.getString(4) },
+                        unitName = unitName,
                         qty = line.qty,
                         baseQty = baseQty,
                         unitPrice = line.unitPrice,
@@ -826,7 +1378,8 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                         oldQty = c.getDouble(3)
                     )
                 }
-                val unitCost = p.oldCost * line.unitFactor
+                val unitCost = p.oldCost * (p.baseQty / line.qty)
+                require(p.baseQty.isFinite() && unitCost.isFinite()) { "قيمة أو كمية أحد الأصناف خارج النطاق الحسابي" }
                 if (type == "SALE" && (line.unitPrice * exchangeRate) + 0.000001 < unitCost) {
                     error("مرفوض: لا يمكن بيع (${p.name}) بسعر (${String.format(Locale.US, "%,.2f", line.unitPrice)}) أقل من سعر التكلفة (${String.format(Locale.US, "%,.2f", unitCost / exchangeRate)})")
                 }
@@ -834,6 +1387,9 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                 totalBaseQty += p.baseQty
                 costTotal += p.baseQty * p.oldCost
                 resolved.add(p)
+            }
+            require(total.isFinite() && totalBaseQty.isFinite() && costTotal.isFinite() && (total * exchangeRate).isFinite()) {
+                "إجمالي الفاتورة خارج النطاق الحسابي"
             }
 
             if (type == "SALE") {
@@ -941,7 +1497,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                 adjustCashAccount(db, currencyCode, cashDelta)
             }
 
-            val cogsBase = costTotal * exchangeRate
+            val cogsBase = costTotal
             if (type == "PURCHASE") {
                 journal(db, "INVOICE_PURCHASE", invoiceId, "INVENTORY", total * exchangeRate, 0.0, stamp)
                 journal(db, "INVOICE_PURCHASE", invoiceId, "CASH", 0.0, paid * exchangeRate, stamp)
@@ -970,8 +1526,8 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         exchangeRate: Double = 1.0
     ): String {
         require(lines.isNotEmpty()) { "أضف صنفاً واحداً على الأقل للفاتورة" }
-        require(paid >= 0) { "المبلغ المدفوع غير صحيح" }
-        require(currencyCode in setOf("YER", "SAR", "USD") && exchangeRate > 0.0) { "العملة أو سعر الصرف غير صحيح" }
+        require(paid.isFinite() && paid >= 0) { "المبلغ المدفوع غير صحيح" }
+        validateCurrency(currencyCode, exchangeRate)
 
         val db = writableDatabase
         db.beginTransaction()
@@ -996,6 +1552,30 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
             val type = oldInv.type
             val customerOrSupplier = if (type == "SALE") "CUSTOMER" else "SUPPLIER"
 
+            if (type == "PURCHASE") {
+                db.rawQuery(
+                    """
+                    SELECT p.name, p.qty,
+                           SUM(ii.qty * COALESCE(
+                               (SELECT pu.factor FROM product_units pu
+                                WHERE pu.product_id=ii.product_id AND pu.unit_name=ii.unit_name LIMIT 1),
+                               1.0
+                           ))
+                    FROM invoice_items ii
+                    JOIN products p ON p.id=ii.product_id
+                    WHERE ii.invoice_id=?
+                    GROUP BY p.id, p.name, p.qty
+                    """.trimIndent(),
+                    arrayOf(invoiceId.toString())
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        require(c.getDouble(1) + 0.000001 >= c.getDouble(2)) {
+                            "لا يمكن تعديل فاتورة الشراء: الكمية المتاحة من (${c.getString(0)}) أقل من الكمية الأصلية"
+                        }
+                    }
+                }
+            }
+
             if (partyId != null) {
                 db.rawQuery("SELECT id FROM parties WHERE id=? AND type=?", arrayOf(partyId.toString(), customerOrSupplier)).use {
                     if (!it.moveToFirst()) error("الحساب المحدد غير صحيح")
@@ -1015,7 +1595,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                     val pid = c.getLong(0)
                     val oldBaseQty = c.getDouble(1)
                     val revertDelta = if (type == "SALE") oldBaseQty else -oldBaseQty
-                    db.execSQL("UPDATE products SET qty = MAX(0, qty + ?) WHERE id=?", arrayOf(revertDelta, pid))
+                    db.execSQL("UPDATE products SET qty = qty + ? WHERE id=?", arrayOf(revertDelta, pid))
                 }
             }
 
@@ -1051,14 +1631,15 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
             val resolved = mutableListOf<ResolvedLine>()
 
             for (line in lines) {
-                require(line.qty > 0 && line.unitPrice >= 0 && line.unitFactor > 0) { "الكمية والسعر والوحدة يجب أن تكون صحيحة لكل صنف" }
+                require(line.qty.isFinite() && line.unitPrice.isFinite() && line.unitFactor.isFinite() && line.qty > 0 && line.unitPrice >= 0 && line.unitFactor > 0) { "الكمية والسعر والوحدة يجب أن تكون أرقاماً صحيحة لكل صنف" }
                 val p = db.rawQuery("SELECT name,cost,price,qty,unit FROM products WHERE id=? AND active=1", arrayOf(line.productId.toString())).use { c ->
                     if (!c.moveToFirst()) error("أحد الأصناف غير موجود")
-                    val baseQty = line.qty * line.unitFactor
+                    val (unitName, unitFactor) = verifiedInvoiceUnit(db, line.productId, c.getString(4), line)
+                    val baseQty = line.qty * unitFactor
                     ResolvedLine(
                         productId = line.productId,
                         name = c.getString(0),
-                        unitName = line.unit.ifBlank { c.getString(4) },
+                        unitName = unitName,
                         qty = line.qty,
                         baseQty = baseQty,
                         unitPrice = line.unitPrice,
@@ -1066,7 +1647,8 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                         oldQty = c.getDouble(3)
                     )
                 }
-                val unitCost = p.oldCost * line.unitFactor
+                val unitCost = p.oldCost * (p.baseQty / line.qty)
+                require(p.baseQty.isFinite() && unitCost.isFinite()) { "قيمة أو كمية أحد الأصناف خارج النطاق الحسابي" }
                 if (type == "SALE" && (line.unitPrice * exchangeRate) + 0.000001 < unitCost) {
                     error("مرفوض: لا يمكن بيع (${p.name}) بسعر (${String.format(Locale.US, "%,.2f", line.unitPrice)}) أقل من سعر التكلفة (${String.format(Locale.US, "%,.2f", unitCost / exchangeRate)})")
                 }
@@ -1074,6 +1656,9 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                 totalBaseQty += p.baseQty
                 costTotal += p.baseQty * p.oldCost
                 resolved.add(p)
+            }
+            require(total.isFinite() && totalBaseQty.isFinite() && costTotal.isFinite() && (total * exchangeRate).isFinite()) {
+                "إجمالي الفاتورة خارج النطاق الحسابي"
             }
 
             if (type == "SALE") {
@@ -1179,7 +1764,7 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
                 adjustCashAccount(db, currencyCode, cashDelta)
             }
 
-            val cogsBase = costTotal * exchangeRate
+            val cogsBase = costTotal
             if (type == "PURCHASE") {
                 journal(db, "INVOICE_PURCHASE", invoiceId, "INVENTORY", total * exchangeRate, 0.0, stamp)
                 journal(db, "INVOICE_PURCHASE", invoiceId, "CASH", 0.0, paid * exchangeRate, stamp)
@@ -1312,9 +1897,10 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
     }
 
     fun addCash(type: String, amount: Double, note: String, partyId: Long? = null, externalEntity: String = "", currencyCode: String = "YER", exchangeRate: Double = 1.0) {
-        require((type == "IN" || type == "OUT") && amount > 0) { "أدخل مبلغاً صحيحاً" }
+        require((type == "IN" || type == "OUT") && amount.isFinite() && amount > 0) { "أدخل مبلغاً صحيحاً" }
         require(note.isNotBlank() || partyId != null || externalEntity.isNotBlank()) { "أدخل البيان أو اختر الطرف" }
-        require(currencyCode in setOf("YER", "SAR", "USD") && exchangeRate > 0.0) { "العملة أو سعر الصرف غير صحيح" }
+        validateCurrency(currencyCode, exchangeRate)
+        require((amount * exchangeRate).isFinite()) { "المبلغ المكافئ بالريال اليمني خارج النطاق الحسابي" }
         val db = writableDatabase
         db.beginTransaction()
         try {
@@ -1404,8 +1990,8 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
         exchangeRate: Double = 1.0
     ) {
         require(title.isNotBlank()) { "أدخل بيان المصروف" }
-        require(amount > 0) { "مبلغ المصروف يجب أن يكون أكبر من صفر" }
-        require(currencyCode in setOf("YER", "SAR", "USD") && exchangeRate > 0.0) { "العملة أو سعر الصرف غير صحيح" }
+        require(amount.isFinite() && amount > 0 && (amount * exchangeRate).isFinite()) { "مبلغ المصروف يجب أن يكون رقماً موجباً ضمن النطاق" }
+        validateCurrency(currencyCode, exchangeRate)
         val db = writableDatabase
         db.beginTransaction()
         try {
@@ -1609,6 +2195,13 @@ class BaqalatiDatabase(context: Context) : SQLiteOpenHelper(context, "baqalati.d
     }
 }
 
+data class CurrencyInfo(
+    val code: String,
+    val name: String,
+    val rateToYer: Double,
+    val active: Boolean
+)
+
 data class ProductUnit(
     val id: Long,
     val productId: Long,
@@ -1755,7 +2348,9 @@ data class Dashboard(
     val supplierDebt: Double,
     val lowStock: Int,
     val totalStockQty: Double = 0.0,
-    val todayCreditSalesQty: Double = 0.0
+    val todayCreditSalesQty: Double = 0.0,
+    val todayExpenses: Double = 0.0,
+    val todayNetProfit: Double = 0.0
 )
 
 data class ReportSummary(
