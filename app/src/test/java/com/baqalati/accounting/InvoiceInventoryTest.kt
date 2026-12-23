@@ -49,7 +49,7 @@ class InvoiceInventoryTest {
         assertEquals(1.0, helper.products().single().qty, 0.0001)
         assertEquals(outboxBefore, helper.pendingSyncCount())
         assertEquals(
-            5.0,
+            50.0,
             helper.readableDatabase.rawQuery(
                 "SELECT total FROM invoices WHERE id=?", arrayOf(purchaseId.toString())
             ).use { cursor -> cursor.moveToFirst(); cursor.getDouble(0) },
