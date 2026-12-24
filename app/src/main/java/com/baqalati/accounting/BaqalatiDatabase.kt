@@ -386,7 +386,7 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
         val d = readableDatabase
         fun count(sql: String) = d.rawQuery(sql, null).use { if (it.moveToFirst()) it.getInt(0) else 0 }
         val pending = count("SELECT COUNT(*) FROM sync_outbox WHERE status IN ('PENDING','FAILED')")
-        val permissionDenied = count("SELECT COUNT(*) FROM sync_outbox WHERE status='FAILED' AND last_error='ENTITY_PERMISSION_DENIED'")
+        val permissionDenied = count("SELECT COUNT(*) FROM sync_outbox WHERE status='FAILED' AND last_error IN ('ENTITY_PERMISSION_DENIED','CASH_ENTRY_REFERENCE_INVALID')")
         val received = count("SELECT COUNT(*) FROM sync_inbox WHERE applied=0")
         val blocked = count("SELECT COUNT(*) FROM sync_inbox WHERE applied=0 AND apply_error<>''")
         val conflicts = count("SELECT COUNT(*) FROM sync_conflicts WHERE resolution='OPEN'")
@@ -397,7 +397,7 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
         val cursor = d.rawQuery("SELECT pull_cursor FROM sync_runtime WHERE id=1", null).use { if (it.moveToFirst()) it.getLong(0) else 0L }
         val reason = if (blockedReason.isBlank()) "" else " — سبب التوقف: $blockedReason"
         val accountReason = if (accountMismatch) " — أوقف الرفع: تحقق من تطابق الحساب والمنشأة المرتبطة" else ""
-        return "بانتظار الرفع: $pending (منها $permissionDenied مرفوضة بصلاحيات الحساب) — أحداث مستلمة: $received (منها $blocked متوقفة بسبب علاقة أو تعارض)$reason$accountReason — تعارضات تحتاج مراجعة: $conflicts — مؤشر السحابة: $cursor"
+        return "بانتظار الرفع: $pending (منها $permissionDenied مرفوضة بصلاحيات أو مراجع الحساب) — أحداث مستلمة: $received (منها $blocked متوقفة بسبب علاقة أو تعارض)$reason$accountReason — تعارضات تحتاج مراجعة: $conflicts — مؤشر السحابة: $cursor"
     }
 
     fun seedInitialSyncOutbox() {

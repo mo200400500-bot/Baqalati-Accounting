@@ -23,6 +23,11 @@ internal object BaqalatiCloud {
     private val SESSION_LOCK = Any()
 
     data class Session(val accessToken: String, val refreshToken: String, val userId: String, val username: String)
+    data class Membership(
+        val organizationId: String,
+        val role: String,
+        val permissions: JSONObject
+    )
     data class CloudEmployee(
         val userId: String,
         val username: String,
@@ -96,8 +101,9 @@ internal object BaqalatiCloud {
         return result.optString("value", result.toString().trim('"'))
     }
 
-    fun findMembership(session: Session): Pair<String, String>? {
-        val conn = URL("$PROJECT_URL/rest/v1/organization_members?select=organization_id,role,active&user_id=eq.${session.userId}&active=eq.true&limit=1").openConnection() as HttpURLConnection
+    /** Reads the authenticated user's active membership, including owner-managed entity overrides. */
+    fun findMembership(session: Session): Membership? {
+        val conn = URL("$PROJECT_URL/rest/v1/organization_members?select=organization_id,role,active,permissions&user_id=eq.${session.userId}&active=eq.true&limit=2").openConnection() as HttpURLConnection
         try {
             conn.requestMethod = "GET"
             conn.setRequestProperty("apikey", ANON_KEY)
@@ -108,8 +114,18 @@ internal object BaqalatiCloud {
             if (code !in 200..299) error("تعذر قراءة عضوية المنشأة ($code): $text")
             val arr = JSONArray(text)
             if (arr.length() == 0) return null
+            require(arr.length() == 1) { "الحساب مرتبط بأكثر من عضوية نشطة؛ أوقف المزامنة وراجع بيانات العضوية" }
             val row = arr.getJSONObject(0)
-            return row.getString("organization_id") to row.getString("role")
+            require(row.optBoolean("active", false)) { "عضوية الموظف غير نشطة" }
+            val role = row.optString("role").trim().uppercase()
+            require(role in setOf("OWNER", "MANAGER", "ACCOUNTANT", "CASHIER", "INVENTORY", "VIEWER")) {
+                "دور الموظف غير معروف: $role"
+            }
+            return Membership(
+                organizationId = row.getString("organization_id"),
+                role = role,
+                permissions = row.optJSONObject("permissions") ?: JSONObject()
+            )
         } finally { conn.disconnect() }
     }
 

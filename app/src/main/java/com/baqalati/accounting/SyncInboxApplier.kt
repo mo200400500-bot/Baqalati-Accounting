@@ -187,6 +187,13 @@ internal object SyncInboxApplier {
                         markApplied(db, remoteId, "")
                     }
                 }
+                if (table == "cash_entries") {
+                    // cash_accounts is a materialized balance derived exclusively from the
+                    // cash ledger. Rebuild it after INSERT/UPDATE/DELETE without echoing sync.
+                    db.execSQL("UPDATE sync_apply_state SET applying=1 WHERE id=1")
+                    db.execSQL("INSERT OR IGNORE INTO cash_accounts(currency_code,balance) SELECT DISTINCT currency_code,0 FROM cash_entries")
+                    db.execSQL("UPDATE cash_accounts SET balance=COALESCE((SELECT SUM(CASE WHEN ce.type='IN' THEN ce.amount ELSE -ce.amount END) FROM cash_entries ce WHERE ce.currency_code=cash_accounts.currency_code),0)")
+                }
                 db.execSQL("UPDATE sync_apply_state SET applying=0 WHERE id=1")
                 db.setTransactionSuccessful()
                 applied++

@@ -47,6 +47,8 @@ class SyncEntityPolicyTest {
         assertTrue(SyncEntityPolicy.eventPriority("INSERT", "products") < SyncEntityPolicy.eventPriority("INSERT", "invoices"))
         assertTrue(SyncEntityPolicy.eventPriority("INSERT", "invoices") < SyncEntityPolicy.eventPriority("INSERT", "invoice_items"))
         assertTrue(SyncEntityPolicy.eventPriority("DELETE", "invoice_items") < SyncEntityPolicy.eventPriority("DELETE", "invoices"))
+        assertTrue(SyncEntityPolicy.eventPriority("UPDATE", "stock_movements") < SyncEntityPolicy.eventPriority("UPDATE", "products"))
+        assertTrue(SyncEntityPolicy.eventPriority("UPDATE", "products") < SyncEntityPolicy.eventPriority("DELETE", "invoice_items"))
     }
 
     @Test fun repeatedAndOutOfOrderVersionsCannotOverwriteNewerState() {

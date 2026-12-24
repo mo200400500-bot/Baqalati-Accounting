@@ -142,6 +142,21 @@ class SyncInboxApplierTest {
         assertEquals(0, scalar("SELECT COUNT(*) FROM sync_outbox"))
     }
 
+    @Test fun receivedCashEntriesRebuildDerivedCashAccountsWithoutOutboxEcho() {
+        enqueue(1, "00000000-0000-4000-8000-000000000031", "cash_entries", "INSERT", 1,
+            payload("type" to "IN", "amount" to 75.0, "note" to "قبض", "source" to "MANUAL", "source_id" to 0,
+                "created_at" to stamp, "party_id" to JSONObject.NULL, "party_type" to JSONObject.NULL,
+                "currency_code" to "YER", "exchange_rate" to 1.0), refs())
+        enqueue(2, "00000000-0000-4000-8000-000000000032", "cash_entries", "INSERT", 1,
+            payload("type" to "OUT", "amount" to 20.0, "note" to "صرف", "source" to "MANUAL", "source_id" to 0,
+                "created_at" to stamp, "party_id" to JSONObject.NULL, "party_type" to JSONObject.NULL,
+                "currency_code" to "YER", "exchange_rate" to 1.0), refs())
+
+        assertEquals("Inbox errors: ${pendingErrors()}", 2, SyncInboxApplier.applyPending(db))
+        assertEquals(55.0, decimal("SELECT balance FROM cash_accounts WHERE currency_code='YER'"), 0.0001)
+        assertEquals(0, scalar("SELECT COUNT(*) FROM sync_outbox"))
+    }
+
     @Test fun joiningExistingOrganizationRequiresEmptyLocalLedgerButAllowsFreshDefaults() {
         assertFalse(dbHelper.hasLocalBusinessData())
         db.insertOrThrow("products", null, ContentValues().apply {

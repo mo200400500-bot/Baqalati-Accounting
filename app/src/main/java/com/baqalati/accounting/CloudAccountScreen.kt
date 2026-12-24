@@ -84,9 +84,9 @@ internal fun CloudAccountScreen(db: BaqalatiDatabase, onMessage: (String) -> Uni
             if (!cloudLinked) {
                 // Older installations predate the explicit flag. Confirm linkage only
                 // when the authenticated membership matches the exact stored org UUID.
-                if (membership != null && db.confirmExistingCloudLink(membership.first)) {
+                if (membership != null && db.confirmExistingCloudLink(membership.organizationId)) {
                     cloudLinked = true
-                    role = membership.second
+                    role = membership.role
                     employees = if (role in setOf("OWNER", "MANAGER")) BaqalatiCloud.employees(active) else emptyList()
                     "تم التحقق من ارتباط هذه القاعدة بالمنشأة السحابية"
                 } else {
@@ -94,10 +94,10 @@ internal fun CloudAccountScreen(db: BaqalatiDatabase, onMessage: (String) -> Uni
                 }
             } else {
                 val activeMembership = membership ?: error("الحساب غير مرتبط بمنشأة نشطة")
-                require(SyncEntityPolicy.isSameOrganization(orgUuid, activeMembership.first)) {
+                require(SyncEntityPolicy.isSameOrganization(orgUuid, activeMembership.organizationId)) {
                     "الحساب الحالي لا يطابق المنشأة المرتبطة بهذه القاعدة المحلية"
                 }
-                role = activeMembership.second
+                role = activeMembership.role
                 employees = if (role in setOf("OWNER", "MANAGER")) BaqalatiCloud.employees(active) else emptyList()
                 "تم تحديث بيانات المنشأة والموظفين"
             }
@@ -135,9 +135,9 @@ internal fun CloudAccountScreen(db: BaqalatiDatabase, onMessage: (String) -> Uni
                             runCloud {
                                 val current = BaqalatiCloud.activeSession(context) ?: error("سجّل الدخول مجدداً")
                                 val membership = BaqalatiCloud.findMembership(current)
-                                val alreadySameOrg = membership != null && SyncEntityPolicy.isSameOrganization(orgUuid, membership.first)
+                                val alreadySameOrg = membership != null && SyncEntityPolicy.isSameOrganization(orgUuid, membership.organizationId)
                                 val isNewOrganization = membership == null
-                                val organization = if (!isNewOrganization) membership!!.first else {
+                                val organization = if (!isNewOrganization) membership!!.organizationId else {
                                     require(organizationName.isNotBlank()) { "أدخل اسم المنشأة لإنشائها بحساب المالك" }
                                     BaqalatiCloud.createOrganization(current, organizationName)
                                 }
@@ -161,7 +161,7 @@ internal fun CloudAccountScreen(db: BaqalatiDatabase, onMessage: (String) -> Uni
                                 BaqalatiSyncWorker.runNow(context)
                                 orgUuid = organization
                                 cloudLinked = true
-                                role = membership?.second ?: "OWNER"
+                                role = membership?.role ?: "OWNER"
                                 employees = if (role in setOf("OWNER", "MANAGER")) BaqalatiCloud.employees(current) else emptyList()
                                 "تم ربط الهاتف بالمنشأة بنجاح. الدور: ${role.ifBlank { "عضو" }}"
                             }
