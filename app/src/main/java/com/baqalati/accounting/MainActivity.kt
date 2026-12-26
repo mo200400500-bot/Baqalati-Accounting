@@ -3758,7 +3758,8 @@ private fun InvoiceScreen(
                                     draftLines = emptyList()
                                     paidTextInput = "0"
                                 }
-                                val sentAuto = InvoicePrint.sendInvoiceViaWhatsAppAutoIfEnabled(
+                                if (editingInvoiceId == null) {
+                                    InvoicePrint.sendInvoiceViaWhatsAppAutoIfEnabled(
                                     context = context,
                                     invoiceNumber = savedNumber,
                                     invoiceTypeLabel = if (isSale) "فاتورة مبيعات" else "فاتورة مشتريات",
@@ -3779,9 +3780,8 @@ private fun InvoiceScreen(
                                     paidAmount = paidAmt,
                                     remainingAmount = savedRemaining
                                 )
-                                if (!sentAuto) {
-                                    lastSavedReceipt = Triple(savedNumber, partyLabel, linesCopy)
                                 }
+                                lastSavedReceipt = Triple(savedNumber, partyLabel, linesCopy)
                                 onDone(
                                     if (editingInvoiceId != null) "تم تحديث الفاتورة رقم $savedNumber"
                                     else "تم حفظ الفاتورة رقم $savedNumber"

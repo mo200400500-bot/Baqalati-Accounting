@@ -47,11 +47,59 @@ class SyncEntityPolicyTest {
         assertTrue(SyncEntityPolicy.eventPriority("INSERT", "products") < SyncEntityPolicy.eventPriority("INSERT", "invoices"))
         assertTrue(SyncEntityPolicy.eventPriority("INSERT", "invoices") < SyncEntityPolicy.eventPriority("INSERT", "invoice_items"))
         assertTrue(SyncEntityPolicy.eventPriority("DELETE", "invoice_items") < SyncEntityPolicy.eventPriority("DELETE", "invoices"))
+        assertTrue(SyncEntityPolicy.eventPriority("UPDATE", "invoices") < SyncEntityPolicy.eventPriority("INSERT", "invoice_items"))
         assertTrue(SyncEntityPolicy.eventPriority("UPDATE", "invoices") < SyncEntityPolicy.eventPriority("UPDATE", "parties"))
         assertTrue(SyncEntityPolicy.eventPriority("UPDATE", "cash_entries") < SyncEntityPolicy.eventPriority("UPDATE", "parties"))
-        assertTrue(SyncEntityPolicy.eventPriority("UPDATE", "parties") < SyncEntityPolicy.eventPriority("DELETE", "parties"))
+        assertTrue(SyncEntityPolicy.eventPriority("DELETE", "invoice_items") < SyncEntityPolicy.eventPriority("INSERT", "invoice_items"))
+        assertTrue(SyncEntityPolicy.eventPriority("UPDATE", "parties") > SyncEntityPolicy.eventPriority("DELETE", "parties"))
         assertTrue(SyncEntityPolicy.eventPriority("UPDATE", "stock_movements") < SyncEntityPolicy.eventPriority("UPDATE", "products"))
-        assertTrue(SyncEntityPolicy.eventPriority("UPDATE", "products") < SyncEntityPolicy.eventPriority("DELETE", "invoice_items"))
+        assertTrue(SyncEntityPolicy.eventPriority("UPDATE", "products") > SyncEntityPolicy.eventPriority("DELETE", "invoice_items"))
+    }
+
+    @Test fun blockedEntityAndBlockedParentBothDeferDependentEvents() {
+        val invoice = "invoices" to "invoice-1"
+        val line = "invoice_items" to "line-1"
+        val blocked = setOf(invoice, line)
+
+        assertTrue(SyncEntityPolicy.isDependencyBlocked(line, emptyList(), blocked))
+        assertTrue(SyncEntityPolicy.isDependencyBlocked("stock_movements" to "move-1", listOf(invoice), blocked))
+        assertFalse(SyncEntityPolicy.isDependencyBlocked("invoice_items" to "line-2", emptyList(), blocked))
+        assertFalse(SyncEntityPolicy.isDependencyBlocked("invoice_items" to "line-2", listOf("invoices" to "invoice-2"), blocked))
+    }
+
+    @Test fun dependencyBlockingCascadesFromParentToGrandchild() {
+        val blocked = mutableSetOf("parties" to "party-1")
+        val invoice = "invoices" to "invoice-1"
+        val line = "invoice_items" to "line-1"
+
+        assertTrue(
+            SyncEntityPolicy.isDependencyBlocked(
+                invoice, listOf("parties" to "party-1"), blocked
+            )
+        )
+
+        blocked += invoice
+
+        assertTrue(
+            SyncEntityPolicy.isDependencyBlocked(
+                line, listOf(invoice), blocked
+            )
+        )
+
+        blocked += line
+
+        assertTrue(
+            SyncEntityPolicy.isDependencyBlocked(
+                "stock_movements" to "move-1", listOf(line), blocked
+            )
+        )
+
+        assertFalse(
+            SyncEntityPolicy.isDependencyBlocked(
+                "invoices" to "invoice-2",
+                listOf("parties" to "party-2"), blocked
+            )
+        )
     }
 
     @Test fun repeatedAndOutOfOrderVersionsCannotOverwriteNewerState() {

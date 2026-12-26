@@ -32,12 +32,13 @@ object EmployeeWritePolicy {
         val normalizedRole = role.trim().uppercase()
         val normalizedEntity = entity.trim().lowercase()
         if (normalizedEntity !in entities) return false
-        if (normalizedRole == "OWNER" || normalizedRole == "MANAGER") return true
+        if (normalizedRole == "OWNER") return true
+        if (normalizedRole == "MANAGER") return writeOverride != false
         if (normalizedEntity !in roleWrites[normalizedRole].orEmpty()) return false
         return writeOverride != false
     }
 
-    /** Operation-aware policy used by the sync worker; explicit owner overrides may grant INSERT/UPDATE. */
+    /** Operation-aware policy used by the sync worker; per-entity overrides may only restrict role ceilings. */
     fun canWrite(
         role: String?,
         entity: String,
@@ -49,10 +50,18 @@ object EmployeeWritePolicy {
         val normalizedOperation = operation.trim().uppercase()
         if (normalizedEntity !in entities) return false
         if (normalizedOperation !in setOf("INSERT", "UPDATE", "DELETE")) return false
-        if (normalizedRole == "OWNER" || normalizedRole == "MANAGER") return true
+        if (normalizedRole == "OWNER") return true
+        if (normalizedRole == "MANAGER") {
+            return normalizedOperation == "DELETE" ||
+                normalizedEntity == "cash_accounts" ||
+                overrides[normalizedEntity] != false
+        }
         if (normalizedRole !in roleWrites) return false
         if (normalizedOperation == "DELETE" || normalizedEntity == "cash_accounts") return false
-        return overrides[normalizedEntity] ?: (normalizedEntity in roleWrites.getValue(normalizedRole))
+        // The role ceiling is authoritative: an owner-managed permission toggle may
+        // disable an allowed entity, but must never grant an entity outside the role.
+        if (normalizedEntity !in roleWrites.getValue(normalizedRole)) return false
+        return overrides[normalizedEntity] != false
     }
 
     fun isCashEntrySourceAllowed(role: String?, source: String?): Boolean {

@@ -34,6 +34,13 @@ object SyncEntityPolicy {
     )
     val deleteOrder: List<String> = insertOrder.asReversed()
 
+    /** A blocked entity must not be resent in the same sync pass, even when it has no parent refs. */
+    fun isDependencyBlocked(
+        entity: Pair<String, String>,
+        references: Iterable<Pair<String, String>>,
+        blockedEntities: Set<Pair<String, String>>
+    ): Boolean = entity in blockedEntities || references.any { it in blockedEntities }
+
     fun versionDecision(current: Long, incoming: Long): VersionDecision = when {
         incoming <= current -> VersionDecision.IGNORE_STALE
         incoming == current + 1 -> VersionDecision.APPLY
@@ -43,14 +50,13 @@ object SyncEntityPolicy {
     fun eventPriority(operation: String, table: String): Int {
         val rank = insertOrder.indexOf(table).let { if (it < 0) Int.MAX_VALUE / 4 else it }
         return when (operation.uppercase()) {
-            "INSERT" -> rank
-            // Push ordinary updates before party/product snapshots. Invoice and cash
-            // references must be accepted before party balances; product snapshots remain
-            // last so stock deltas can be validated against accepted movement events.
+            // Remove old dependent rows before creating replacement rows. Keep INSERT
+            // ordering strictly parent-first; only UPDATE snapshots receive extra deferral.
+            "DELETE" -> insertOrder.lastIndex - rank
+            "INSERT" -> insertOrder.size + rank
             "UPDATE" -> insertOrder.size + rank +
                 (if (table == "parties") insertOrder.size * 2 else 0) +
                 (if (table == "products") insertOrder.size * 3 else 0)
-            "DELETE" -> insertOrder.size * 5 + (insertOrder.lastIndex - rank)
             else -> Int.MAX_VALUE
         }
     }

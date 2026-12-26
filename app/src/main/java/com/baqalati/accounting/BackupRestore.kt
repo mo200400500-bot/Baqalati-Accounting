@@ -400,28 +400,32 @@ object BackupRestore {
             File(liveDb.absolutePath + "-shm").delete()
             database.writableDatabase
 
-            val editor = prefs.edit().clear()
-            val storeEditor = storePrefs.edit().clear()
-            val keys = restoredSettings.keys()
-            while (keys.hasNext()) {
-                val key = keys.next()
-                val isStoreKey = key.startsWith("store_branding:")
-                val targetKey = if (isStoreKey) key.removePrefix("store_branding:") else key
-                val target = if (isStoreKey) storeEditor else editor
-                when (val value = restoredSettings.get(key)) {
-                    is Boolean -> target.putBoolean(targetKey, value)
-                    is Int -> target.putInt(targetKey, value)
-                    is Long -> target.putLong(targetKey, value)
-                    is Double -> target.putFloat(targetKey, value.toFloat())
-                    is String -> target.putString(targetKey, value)
-                    is JSONArray -> {
-                        val restoredSet = mutableSetOf<String>()
-                        for (i in 0 until value.length()) restoredSet.add(value.getString(i))
-                        target.putStringSet(targetKey, restoredSet)
+            // Older archives may not contain settings.json. In that case, preserve the
+            // current device settings instead of clearing them during database restore.
+            if (tempSettings.exists()) {
+                val editor = prefs.edit().clear()
+                val storeEditor = storePrefs.edit().clear()
+                val keys = restoredSettings.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val isStoreKey = key.startsWith("store_branding:")
+                    val targetKey = if (isStoreKey) key.removePrefix("store_branding:") else key
+                    val target = if (isStoreKey) storeEditor else editor
+                    when (val value = restoredSettings.get(key)) {
+                        is Boolean -> target.putBoolean(targetKey, value)
+                        is Int -> target.putInt(targetKey, value)
+                        is Long -> target.putLong(targetKey, value)
+                        is Double -> target.putFloat(targetKey, value.toFloat())
+                        is String -> target.putString(targetKey, value)
+                        is JSONArray -> {
+                            val restoredSet = mutableSetOf<String>()
+                            for (i in 0 until value.length()) restoredSet.add(value.getString(i))
+                            target.putStringSet(targetKey, restoredSet)
+                        }
                     }
                 }
+                check(editor.commit() && storeEditor.commit()) { "تعذر استبدال إعدادات التطبيق" }
             }
-            check(editor.commit() && storeEditor.commit()) { "تعذر استبدال إعدادات التطبيق" }
 
             if (tempLogo.exists()) {
                 tempLogo.copyTo(logoFile, overwrite = true)

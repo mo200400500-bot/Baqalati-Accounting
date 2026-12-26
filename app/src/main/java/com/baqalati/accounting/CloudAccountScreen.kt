@@ -220,7 +220,7 @@ internal fun CloudAccountScreen(db: BaqalatiDatabase, onMessage: (String) -> Uni
                                     Text("@${employee.username} • ${employee.role} • ${if (employee.active) "نشط" else "موقوف"}", style = MaterialTheme.typography.bodySmall)
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         TextButton(onClick = { roleTarget = employee }, enabled = !busy && canManageEmployee) { Text("تغيير الدور") }
-                                        if (role == "OWNER" && canManageEmployee && employee.role != "MANAGER") {
+                                        if (role == "OWNER" && canManageEmployee) {
                                             TextButton(onClick = {
                                                 permissionTarget = employee
                                                 permissionDraft = permissionEntities.associate { (table, _) ->
@@ -293,9 +293,7 @@ internal fun CloudAccountScreen(db: BaqalatiDatabase, onMessage: (String) -> Uni
                     Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (employee.role == "MANAGER") {
-                        Text("يحتفظ دور المدير بصلاحيات الإدارة الكاملة؛ لا يمكن توسيعها أو تقييدها من إعدادات الموظفين.", style = MaterialTheme.typography.bodySmall)
-                    } else {
+
                         Text("يمكن تخصيص صلاحيات الدور المسموح بها فقط؛ لا تستطيع الإعدادات منح صلاحيات خارج حدود الدور.", style = MaterialTheme.typography.bodySmall)
                         permissionEntities.forEach { (table, label) ->
                             val roleAllowsWrite = EmployeeWritePolicy.canWrite(employee.role, table)
@@ -316,10 +314,10 @@ internal fun CloudAccountScreen(db: BaqalatiDatabase, onMessage: (String) -> Uni
                                 }
                             }
                         }
-                    }
+
                 }
             },
-            confirmButton = {
+confirmButton = {
                 TextButton(onClick = {
                     val updated = org.json.JSONObject().apply {
                         permissionDraft.forEach { (table, canWrite) ->

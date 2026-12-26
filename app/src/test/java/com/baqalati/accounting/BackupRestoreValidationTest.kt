@@ -158,6 +158,21 @@ class BackupRestoreValidationTest {
         ).use { cursor -> cursor.moveToFirst(); cursor.getInt(0) })
     }
 
+    @Test fun archiveWithoutSettingsPreservesCurrentDevicePreferences() {
+        val preferences = context.getSharedPreferences("baqalati_settings", Context.MODE_PRIVATE)
+        assertTrue(preferences.edit().putString("restore_compatibility_probe", "keep-me").commit())
+        try {
+            val archiveDatabase = copyLiveDatabase("legacy-without-settings.db")
+            val archive = zipDatabase(archiveDatabase, "legacy-without-settings.zip")
+
+            BackupRestore.restore(context, helper, Uri.fromFile(archive))
+
+            assertEquals("keep-me", preferences.getString("restore_compatibility_probe", null))
+        } finally {
+            preferences.edit().remove("restore_compatibility_probe").commit()
+        }
+    }
+
     private fun copyLiveDatabase(name: String): File {
         helper.writableDatabase.rawQuery("PRAGMA wal_checkpoint(FULL)", null).use { }
         helper.close()

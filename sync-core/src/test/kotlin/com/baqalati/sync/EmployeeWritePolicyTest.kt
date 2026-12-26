@@ -5,6 +5,25 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class EmployeeWritePolicyTest {
+    @Test fun managerWriteOverridesCanRestrictButNotRemoveManagementAccess() {
+        assertTrue(EmployeeWritePolicy.canWrite("MANAGER", "invoices"))
+        assertFalse(EmployeeWritePolicy.canWrite("MANAGER", "invoices", writeOverride = false))
+        assertTrue(EmployeeWritePolicy.canWrite("MANAGER", "invoices", writeOverride = true))
+        assertTrue(EmployeeWritePolicy.canWrite("OWNER", "invoices", writeOverride = false))
+
+        assertFalse(EmployeeWritePolicy.canWrite(
+            "MANAGER", "invoices", "INSERT", mapOf("invoices" to false)
+        ))
+        assertTrue(EmployeeWritePolicy.canWrite(
+            "MANAGER", "invoices", "INSERT", mapOf("invoices" to true)
+        ))
+        assertTrue(EmployeeWritePolicy.canWrite(
+            "MANAGER", "invoices", "DELETE", mapOf("invoices" to false)
+        ))
+        assertTrue(EmployeeWritePolicy.canWrite(
+            "MANAGER", "cash_accounts", "UPDATE", mapOf("cash_accounts" to false)
+        ))
+    }
     @Test fun allSixRolesHaveLeastPrivilegeEntityBounds() {
         assertTrue(EmployeeWritePolicy.canWrite("OWNER", "currencies"))
         assertTrue(EmployeeWritePolicy.canWrite("MANAGER", "cash_accounts"))
@@ -195,8 +214,10 @@ class EmployeeWritePolicyTest {
         }
     }
 
-    @Test fun ownerOverridesCanGrantOrRevokeNonDeleteWrites() {
-        assertTrue(EmployeeWritePolicy.canWrite("VIEWER", "products", "INSERT", mapOf("products" to true)))
+    @Test fun permissionOverridesCanOnlyRestrictTheRoleCeiling() {
+        assertFalse(EmployeeWritePolicy.canWrite("VIEWER", "products", "INSERT", mapOf("products" to true)))
+        assertFalse(EmployeeWritePolicy.canWrite("ACCOUNTANT", "products", "UPDATE", mapOf("products" to true)))
+        assertTrue(EmployeeWritePolicy.canWrite("ACCOUNTANT", "expenses", "UPDATE", mapOf("expenses" to true)))
         assertFalse(EmployeeWritePolicy.canWrite("ACCOUNTANT", "expenses", "UPDATE", mapOf("expenses" to false)))
         assertFalse(EmployeeWritePolicy.canWrite("VIEWER", "unknown_table", "INSERT", mapOf("unknown_table" to true)))
     }
