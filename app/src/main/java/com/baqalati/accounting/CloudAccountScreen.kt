@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.baqalati.sync.EmployeeWritePolicy
 import com.baqalati.sync.SyncEntityPolicy
 import java.util.concurrent.Executors
 
@@ -219,11 +220,12 @@ internal fun CloudAccountScreen(db: BaqalatiDatabase, onMessage: (String) -> Uni
                                     Text("@${employee.username} • ${employee.role} • ${if (employee.active) "نشط" else "موقوف"}", style = MaterialTheme.typography.bodySmall)
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         TextButton(onClick = { roleTarget = employee }, enabled = !busy && canManageEmployee) { Text("تغيير الدور") }
-                                        if (role == "OWNER" && canManageEmployee) {
+                                        if (role == "OWNER" && canManageEmployee && employee.role != "MANAGER") {
                                             TextButton(onClick = {
                                                 permissionTarget = employee
                                                 permissionDraft = permissionEntities.associate { (table, _) ->
-                                                    table to employee.permissions.optJSONObject(table)?.let { it.optBoolean("write") }
+                                                    val configured = employee.permissions.optJSONObject(table)?.let { it.optBoolean("write") }
+                                                    table to if (configured == true && !EmployeeWritePolicy.canWrite(employee.role, table)) null else configured
                                                 }
                                             }, enabled = !busy) { Text("الصلاحيات") }
                                         }
@@ -291,21 +293,26 @@ internal fun CloudAccountScreen(db: BaqalatiDatabase, onMessage: (String) -> Uni
                     Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("اختر صلاحية الكتابة لكل كيان. خيار «حسب الدور» يعيد الإعداد الافتراضي للدور.", style = MaterialTheme.typography.bodySmall)
-                    permissionEntities.forEach { (table, label) ->
-                        Text(label, fontWeight = FontWeight.SemiBold)
-                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                            listOf("حسب الدور" to null, "قراءة فقط" to false, "كتابة" to true).forEach { (choice, allowed) ->
-                                Row(
-                                    Modifier.weight(1f),
-                                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
-                                ) {
-                                    RadioButton(
-                                        selected = permissionDraft[table] == allowed,
-                                        onClick = { permissionDraft = permissionDraft.toMutableMap().apply { put(table, allowed) } },
-                                        enabled = !busy
-                                    )
-                                    Text(choice, style = MaterialTheme.typography.labelSmall)
+                    if (employee.role == "MANAGER") {
+                        Text("يحتفظ دور المدير بصلاحيات الإدارة الكاملة؛ لا يمكن توسيعها أو تقييدها من إعدادات الموظفين.", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        Text("يمكن تخصيص صلاحيات الدور المسموح بها فقط؛ لا تستطيع الإعدادات منح صلاحيات خارج حدود الدور.", style = MaterialTheme.typography.bodySmall)
+                        permissionEntities.forEach { (table, label) ->
+                            val roleAllowsWrite = EmployeeWritePolicy.canWrite(employee.role, table)
+                            Text(label, fontWeight = FontWeight.SemiBold)
+                            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                listOf("حسب الدور" to null, "قراءة فقط" to false, "كتابة" to true).forEach { (choice, allowed) ->
+                                    Row(
+                                        Modifier.weight(1f),
+                                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                                    ) {
+                                        RadioButton(
+                                            selected = permissionDraft[table] == allowed,
+                                            onClick = { permissionDraft = permissionDraft.toMutableMap().apply { put(table, allowed) } },
+                                            enabled = !busy && (allowed != true || roleAllowsWrite)
+                                        )
+                                        Text(choice, style = MaterialTheme.typography.labelSmall)
+                                    }
                                 }
                             }
                         }

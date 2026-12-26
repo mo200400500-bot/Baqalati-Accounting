@@ -1,9 +1,9 @@
 package com.baqalati.sync
 
 /**
- * Client-side mirror of the server write boundary. The server remains authoritative;
- * this policy is intentionally deterministic so screens, local workflows and tests
- * can share the same role ceiling without depending on Android or Supabase classes.
+ * Client-side mirror of the server write boundary. Supabase remains authoritative.
+ * Overrides are owner-managed per-entity INSERT/UPDATE switches; DELETE and cash_accounts
+ * remain management-only regardless of an override.
  */
 object EmployeeWritePolicy {
     val entities: Set<String> = setOf(
@@ -20,18 +20,24 @@ object EmployeeWritePolicy {
             "annual_closings", "annual_opening_balances"
         ),
         "CASHIER" to setOf(
-            "parties", "invoices", "invoice_items", "stock_movements", "cash_entries",
-            "party_balances"
+            "parties", "invoices", "invoice_items", "stock_movements",
+            "cash_entries", "party_balances"
         ),
         "INVENTORY" to setOf("products", "product_units", "stock_movements"),
         "VIEWER" to emptySet()
     )
 
-    /**
-     * Overrides are owner-managed per-entity write switches. They can grant or revoke
-     * INSERT/UPDATE for an entity, but can never grant DELETE or cash-account access
-     * to a non-management role.
-     */
+    /** Compatibility query: a Boolean override can restrict, but cannot expand, a role ceiling. */
+    fun canWrite(role: String, entity: String, writeOverride: Boolean? = null): Boolean {
+        val normalizedRole = role.trim().uppercase()
+        val normalizedEntity = entity.trim().lowercase()
+        if (normalizedEntity !in entities) return false
+        if (normalizedRole == "OWNER" || normalizedRole == "MANAGER") return true
+        if (normalizedEntity !in roleWrites[normalizedRole].orEmpty()) return false
+        return writeOverride != false
+    }
+
+    /** Operation-aware policy used by the sync worker; explicit owner overrides may grant INSERT/UPDATE. */
     fun canWrite(
         role: String?,
         entity: String,
@@ -45,12 +51,10 @@ object EmployeeWritePolicy {
         if (normalizedOperation !in setOf("INSERT", "UPDATE", "DELETE")) return false
         if (normalizedRole == "OWNER" || normalizedRole == "MANAGER") return true
         if (normalizedRole !in roleWrites) return false
-        if (normalizedOperation == "DELETE") return false
-        if (normalizedEntity == "cash_accounts") return false
+        if (normalizedOperation == "DELETE" || normalizedEntity == "cash_accounts") return false
         return overrides[normalizedEntity] ?: (normalizedEntity in roleWrites.getValue(normalizedRole))
     }
 
-    /** Cashiers may post sales receipts and customer settlements; purchase/expense/manual cash is restricted. */
     fun isCashEntrySourceAllowed(role: String?, source: String?): Boolean {
         val normalizedRole = role?.trim()?.uppercase().orEmpty()
         val normalizedSource = source?.trim()?.uppercase().orEmpty()
@@ -61,4 +65,83 @@ object EmployeeWritePolicy {
             else -> false
         }
     }
+
+    fun hasValidCashEntryMoney(facts: SyncEventFacts): Boolean =
+        facts.currencyCode?.isNotBlank() == true &&
+            facts.amount?.let { it.isFinite() && it > 0.0 } == true &&
+            facts.exchangeRate?.let { it.isFinite() && it > 0.0 } == true
+
+    fun canWriteEvent(
+        role: String?,
+        entity: String,
+        operation: String,
+        facts: SyncEventFacts,
+        overrides: Map<String, Boolean> = emptyMap()
+    ): Boolean {
+        val normalizedRole = role?.trim()?.uppercase().orEmpty()
+        val normalizedEntity = entity.trim().lowercase()
+        val normalizedOperation = operation.trim().uppercase()
+        if (!canWrite(normalizedRole, normalizedEntity, normalizedOperation, overrides)) return false
+
+        if (normalizedEntity == "cash_entries") {
+            if (normalizedRole == "OWNER" || normalizedRole == "MANAGER") return true
+            return when (normalizedRole) {
+                "CASHIER" -> when (facts.source?.uppercase()) {
+                    "SALE" -> facts.direction?.uppercase() == "IN" &&
+                        !facts.sourceRef.isNullOrBlank() && hasExpectedPartyLink(facts, "CUSTOMER")
+                    "SETTLEMENT" -> facts.direction?.uppercase() == "IN" &&
+                        facts.partyType?.uppercase() == "CUSTOMER" &&
+                        !facts.partyRef.isNullOrBlank() && facts.sourceRef == facts.partyRef
+                    else -> false
+                }
+                "ACCOUNTANT" -> when (facts.source?.uppercase()) {
+                    "SALE" -> facts.direction?.uppercase() == "IN" &&
+                        !facts.sourceRef.isNullOrBlank() && hasExpectedPartyLink(facts, "CUSTOMER")
+                    "PURCHASE" -> facts.direction?.uppercase() == "OUT" &&
+                        !facts.sourceRef.isNullOrBlank() && hasExpectedPartyLink(facts, "SUPPLIER")
+                    "EXPENSE" -> facts.direction?.uppercase() == "OUT" && !facts.sourceRef.isNullOrBlank()
+                    "SETTLEMENT" -> facts.partyType?.uppercase() in setOf("CUSTOMER", "SUPPLIER") &&
+                        facts.sourceRef == facts.partyRef && !facts.partyRef.isNullOrBlank() &&
+                        facts.direction?.uppercase() == if (facts.partyType?.uppercase() == "CUSTOMER") "IN" else "OUT"
+                    "MANUAL" -> facts.partyType == null && !facts.partyLinked &&
+                        facts.sourceRef == null && facts.direction?.uppercase() in setOf("IN", "OUT")
+                    else -> false
+                }
+                "OWNER", "MANAGER" -> true
+                else -> false
+            }
+        }
+
+        if (normalizedRole != "CASHIER") return true
+        return when (normalizedEntity) {
+            "parties" -> facts.type?.uppercase() == "CUSTOMER"
+            "invoices" -> facts.type?.uppercase() == "SALE" &&
+                (!facts.partyLinked || !facts.partyRef.isNullOrBlank())
+            "invoice_items" -> !facts.invoiceRef.isNullOrBlank()
+            "stock_movements" -> facts.source?.uppercase() == "SALE" && !facts.sourceRef.isNullOrBlank()
+            "party_balances" -> !facts.partyRef.isNullOrBlank()
+            else -> false
+        }
+    }
+
+    private fun hasExpectedPartyLink(facts: SyncEventFacts, expectedType: String): Boolean =
+        if (facts.partyLinked) {
+            facts.partyType?.uppercase() == expectedType && !facts.partyRef.isNullOrBlank()
+        } else {
+            facts.partyType == null && facts.partyRef == null
+        }
 }
+
+data class SyncEventFacts(
+    val type: String? = null,
+    val source: String? = null,
+    val direction: String? = null,
+    val partyType: String? = null,
+    val partyLinked: Boolean = false,
+    val partyRef: String? = null,
+    val invoiceRef: String? = null,
+    val sourceRef: String? = null,
+    val currencyCode: String? = null,
+    val amount: Double? = null,
+    val exchangeRate: Double? = null
+)

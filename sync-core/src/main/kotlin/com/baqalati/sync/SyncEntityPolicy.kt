@@ -44,11 +44,13 @@ object SyncEntityPolicy {
         val rank = insertOrder.indexOf(table).let { if (it < 0) Int.MAX_VALUE / 4 else it }
         return when (operation.uppercase()) {
             "INSERT" -> rank
-            // Product snapshots produced by invoices are derived from their stock movements.
-            // Push ordinary updates first and product updates last so the server can validate
-            // the quantity/cost delta against the already accepted movement events.
-            "UPDATE" -> insertOrder.size + rank + if (table == "products") insertOrder.size else 0
-            "DELETE" -> insertOrder.size * 3 + (insertOrder.lastIndex - rank)
+            // Push ordinary updates before party/product snapshots. Invoice and cash
+            // references must be accepted before party balances; product snapshots remain
+            // last so stock deltas can be validated against accepted movement events.
+            "UPDATE" -> insertOrder.size + rank +
+                (if (table == "parties") insertOrder.size * 2 else 0) +
+                (if (table == "products") insertOrder.size * 3 else 0)
+            "DELETE" -> insertOrder.size * 5 + (insertOrder.lastIndex - rank)
             else -> Int.MAX_VALUE
         }
     }

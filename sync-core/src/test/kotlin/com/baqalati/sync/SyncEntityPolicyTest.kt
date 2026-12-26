@@ -47,6 +47,9 @@ class SyncEntityPolicyTest {
         assertTrue(SyncEntityPolicy.eventPriority("INSERT", "products") < SyncEntityPolicy.eventPriority("INSERT", "invoices"))
         assertTrue(SyncEntityPolicy.eventPriority("INSERT", "invoices") < SyncEntityPolicy.eventPriority("INSERT", "invoice_items"))
         assertTrue(SyncEntityPolicy.eventPriority("DELETE", "invoice_items") < SyncEntityPolicy.eventPriority("DELETE", "invoices"))
+        assertTrue(SyncEntityPolicy.eventPriority("UPDATE", "invoices") < SyncEntityPolicy.eventPriority("UPDATE", "parties"))
+        assertTrue(SyncEntityPolicy.eventPriority("UPDATE", "cash_entries") < SyncEntityPolicy.eventPriority("UPDATE", "parties"))
+        assertTrue(SyncEntityPolicy.eventPriority("UPDATE", "parties") < SyncEntityPolicy.eventPriority("DELETE", "parties"))
         assertTrue(SyncEntityPolicy.eventPriority("UPDATE", "stock_movements") < SyncEntityPolicy.eventPriority("UPDATE", "products"))
         assertTrue(SyncEntityPolicy.eventPriority("UPDATE", "products") < SyncEntityPolicy.eventPriority("DELETE", "invoice_items"))
     }

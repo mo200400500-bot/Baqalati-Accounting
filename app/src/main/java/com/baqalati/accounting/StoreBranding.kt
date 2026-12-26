@@ -14,8 +14,88 @@ object StoreBranding {
     private const val LOGO_FILE_NAME = "custom_store_logo.png"
     private const val BACKGROUND_FILE_NAME = "custom_store_background.png"
 
+    const val WHATSAPP_FORMAT_IMAGE = "IMAGE"
+    const val WHATSAPP_FORMAT_TEXT = "TEXT"
+
+    data class StoreProfile(
+        val storeName: String = "",
+        val phone: String = "",
+        val address: String = "",
+        val notes: String = ""
+    )
+
     fun getStoreName(prefs: SharedPreferences): String {
-        return prefs.getString("store_name", "").orEmpty().trim().ifBlank { "بقالتي" }
+        return prefs.getString("store_name", "").orEmpty().trim()
+    }
+
+    fun loadStoreProfile(context: Context): StoreProfile {
+        val settingsPrefs = context.getSharedPreferences("baqalati_settings", Context.MODE_PRIVATE)
+        val brandingPrefs = context.getSharedPreferences("baqalati_store_branding", Context.MODE_PRIVATE)
+        val name = settingsPrefs.getString("store_name", null)
+            ?: brandingPrefs.getString("store_name", "")
+        val phone = settingsPrefs.getString("store_phone", null)
+            ?: brandingPrefs.getString("store_phone", "")
+        val address = settingsPrefs.getString("store_address", null)
+            ?: brandingPrefs.getString("store_address", "")
+        val notes = settingsPrefs.getString("receipt_footer", null)
+            ?: brandingPrefs.getString("store_notes", "")
+        return StoreProfile(
+            storeName = name.orEmpty().trim(),
+            phone = phone.orEmpty().trim(),
+            address = address.orEmpty().trim(),
+            notes = notes.orEmpty().trim()
+        )
+    }
+
+    fun saveStoreProfile(context: Context, profile: StoreProfile) {
+        val cleanName = profile.storeName.trim()
+        val cleanPhone = profile.phone.trim()
+        val cleanAddress = profile.address.trim()
+        val cleanNotes = profile.notes.trim()
+
+        context.getSharedPreferences("baqalati_settings", Context.MODE_PRIVATE)
+            .edit()
+            .putString("store_name", cleanName)
+            .putString("store_phone", cleanPhone)
+            .putString("store_address", cleanAddress)
+            .putString("receipt_footer", cleanNotes)
+            .apply()
+
+        context.getSharedPreferences("baqalati_store_branding", Context.MODE_PRIVATE)
+            .edit()
+            .putString("store_name", cleanName)
+            .putString("store_phone", cleanPhone)
+            .putString("store_address", cleanAddress)
+            .putString("store_notes", cleanNotes)
+            .apply()
+    }
+
+    // إعدادات الإرسال التلقائي إلى واتساب بعد حفظ الفاتورة (الملاحظة 4 و 5)
+    fun isWhatsappAutoSendEnabled(context: Context): Boolean {
+        val prefs = context.getSharedPreferences("baqalati_settings", Context.MODE_PRIVATE)
+        return prefs.getBoolean("whatsapp_auto_send", true)
+    }
+
+    fun setWhatsappAutoSendEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences("baqalati_settings", Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("whatsapp_auto_send", enabled)
+            .apply()
+    }
+
+    fun getWhatsappSendFormat(context: Context): String {
+        val prefs = context.getSharedPreferences("baqalati_settings", Context.MODE_PRIVATE)
+        return prefs.getString("whatsapp_send_format", WHATSAPP_FORMAT_IMAGE)
+            .orEmpty()
+            .ifBlank { WHATSAPP_FORMAT_IMAGE }
+    }
+
+    fun setWhatsappSendFormat(context: Context, format: String) {
+        val normalized = if (format == WHATSAPP_FORMAT_TEXT) WHATSAPP_FORMAT_TEXT else WHATSAPP_FORMAT_IMAGE
+        context.getSharedPreferences("baqalati_settings", Context.MODE_PRIVATE)
+            .edit()
+            .putString("whatsapp_send_format", normalized)
+            .apply()
     }
 
     fun hasCustomLogo(context: Context, prefs: SharedPreferences): Boolean {

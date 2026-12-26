@@ -9,7 +9,9 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
+import com.baqalati.sync.EmployeeWritePolicy
 import com.baqalati.sync.SyncEntityPolicy
+import com.baqalati.sync.SyncEventFacts
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
@@ -28,20 +30,20 @@ class BaqalatiSyncWorker(context: Context, params: WorkerParameters) : Worker(co
             val device = db.deviceUuid()
             if (org.isBlank() || device.isBlank() || !db.isCloudLinked()) return Result.success()
             val membership = BaqalatiCloud.findMembership(session)
-            if (!SyncEntityPolicy.isSameOrganization(org, membership?.organizationId)) {
+            if (membership == null || !SyncEntityPolicy.isSameOrganization(org, membership.organizationId)) {
                 val reason = if (membership == null) "ACTIVE_MEMBERSHIP_REQUIRED" else "LOCAL_CLOUD_ORGANIZATION_MISMATCH"
                 db.writableDatabase.execSQL("UPDATE sync_runtime SET last_error=? WHERE id=1", arrayOf(reason))
                 return Result.success()
             }
-            // cash_accounts is a derived balance cache, not an employee-editable ledger.
-            // Non-management devices sync the underlying cash_entries and rebuild this cache
-            // locally on every received cash-entry event instead of uploading forbidden rows.
-            if (membership?.role?.uppercase().orEmpty() !in setOf("OWNER", "MANAGER")) {
-                db.writableDatabase.execSQL(
-                    "DELETE FROM sync_outbox WHERE entity_table='cash_accounts' AND organization_uuid=? AND status IN ('PENDING','FAILED')",
-                    arrayOf(org)
-                )
+            val role = membership.role
+            val overrides = mutableMapOf<String, Boolean>()
+            val permissionKeys = membership.permissions.keys()
+            while (permissionKeys.hasNext()) {
+                val entity = permissionKeys.next()
+                val write = membership.permissions.optJSONObject(entity)?.opt("write")
+                if (write is Boolean) overrides[entity] = write
             }
+            val managementRole = role in setOf("OWNER", "MANAGER")
             val sql = db.readableDatabase
             val selected = mutableListOf<Pending>()
             sql.rawQuery("""SELECT o.id,o.event_uuid,o.entity_table,o.entity_uuid,o.operation,o.payload,
@@ -50,10 +52,11 @@ class BaqalatiSyncWorker(context: Context, params: WorkerParameters) : Worker(co
                 ON v.entity_table=o.entity_table AND v.entity_uuid=o.entity_uuid
                 WHERE o.status IN ('PENDING','FAILED') AND o.organization_uuid=?
                 AND NOT EXISTS (SELECT 1 FROM sync_conflicts c WHERE c.entity_table=o.entity_table AND c.entity_uuid=o.entity_uuid AND c.resolution='OPEN')
+                AND (? = 1 OR o.entity_table <> 'cash_accounts')
                 AND o.id=(SELECT MIN(x.id) FROM sync_outbox x
                     WHERE x.entity_table=o.entity_table AND x.entity_uuid=o.entity_uuid
                       AND x.organization_uuid=o.organization_uuid AND x.status IN ('PENDING','FAILED'))
-                ORDER BY o.id LIMIT 50""", arrayOf(org)).use { c ->
+                ORDER BY o.id LIMIT 50""", arrayOf(org, if (managementRole) "1" else "0")).use { c ->
                 while (c.moveToNext()) {
                     val p = Pending(c.getLong(0),c.getString(1),c.getString(2),c.getString(3),c.getString(4),c.getString(5),c.getLong(6),c.getString(7) ?: "")
                     selected += p
@@ -65,8 +68,48 @@ class BaqalatiSyncWorker(context: Context, params: WorkerParameters) : Worker(co
                 batch.minOf { SyncEntityPolicy.eventPriority(it.operation, it.table) }
             }
             for (batch in orderedBatches) {
+                val permitted = batch.filter { pending ->
+                    val payload = JSONObject(pending.payload)
+                    val refs = payload.optJSONObject("_sync_refs")
+                    val facts = SyncEventFacts(
+                        type = payload.stringOrNull("type"),
+                        source = payload.stringOrNull("source"),
+                        direction = payload.stringOrNull("type"),
+                        partyType = payload.stringOrNull("party_type"),
+                        partyLinked = payload.stringOrNull("party_id") != null,
+                        partyRef = refs?.stringOrNull("party_id"),
+                        invoiceRef = refs?.stringOrNull("invoice_id"),
+                        sourceRef = refs?.stringOrNull("source_id"),
+                        currencyCode = payload.stringOrNull("currency_code"),
+                        amount = payload.numberOrNull("amount"),
+                        exchangeRate = payload.numberOrNull("exchange_rate")
+                    )
+                    EmployeeWritePolicy.canWriteEvent(
+                        role = role,
+                        entity = pending.table,
+                        operation = pending.operation,
+                        facts = facts,
+                        overrides = overrides
+                    ) && (pending.table != "cash_entries" || managementRole ||
+                        EmployeeWritePolicy.hasValidCashEntryMoney(facts))
+                }
+                val denied = batch - permitted.toSet()
+                if (denied.isNotEmpty()) {
+                    val writable = db.writableDatabase
+                    writable.beginTransaction()
+                    try {
+                        denied.forEach { pending ->
+                            writable.execSQL(
+                                "UPDATE sync_outbox SET status='FAILED',attempts=attempts+1,last_error='ENTITY_PERMISSION_DENIED' WHERE id=? AND organization_uuid=? AND status IN ('PENDING','FAILED')",
+                                arrayOf(pending.id, org)
+                            )
+                        }
+                        writable.setTransactionSuccessful()
+                    } finally { writable.endTransaction() }
+                }
+                if (permitted.isEmpty()) continue
                 val events = JSONArray()
-                batch.forEach { p ->
+                permitted.forEach { p ->
                     events.put(JSONObject().put("event_uuid",p.event).put("entity_table",p.table).put("entity_uuid",p.uuid)
                         .put("operation",p.operation).put("payload",JSONObject(p.payload)).put("base_version",p.baseVersion).put("device_uuid",p.deviceUuid.ifBlank { device }))
                 }
@@ -79,7 +122,7 @@ class BaqalatiSyncWorker(context: Context, params: WorkerParameters) : Worker(co
                     val writable = db.writableDatabase
                     writable.beginTransaction()
                     try {
-                        batch.forEach { p ->
+                        permitted.forEach { p ->
                             writable.execSQL("UPDATE sync_outbox SET status='FAILED',attempts=attempts+1,last_error=? WHERE id=? AND organization_uuid=? AND status IN ('PENDING','FAILED')", arrayOf(rejection,p.id,org))
                         }
                         writable.setTransactionSuccessful()
@@ -93,7 +136,7 @@ class BaqalatiSyncWorker(context: Context, params: WorkerParameters) : Worker(co
                 val writable = db.writableDatabase
                 writable.beginTransaction()
                 try {
-                    for (p in batch) {
+                    for (p in permitted) {
                         val ok = (0 until accepted.length()).any { accepted.optString(it) == p.event }
                         val ackVersion = acceptedVersions?.optLong(p.event, -1L) ?: -1L
                         val conflict = (0 until conflicts.length()).map { conflicts.optJSONObject(it) }.firstOrNull { it?.optString("event_uuid") == p.event }
@@ -103,14 +146,14 @@ class BaqalatiSyncWorker(context: Context, params: WorkerParameters) : Worker(co
                                 writable.execSQL("UPDATE sync_outbox SET status='FAILED',attempts=attempts+1,last_error=? WHERE id=? AND organization_uuid=? AND status IN ('PENDING','FAILED')", arrayOf(rejection.optString("error", "SERVER_REJECTED_EVENT"),p.id,org))
                             }
                             ok && ackVersion > 0L -> {
-                                writable.execSQL("UPDATE sync_outbox SET status='SENT',attempts=attempts+1,last_error='' WHERE entity_table=? AND entity_uuid=? AND organization_uuid=? AND id<=? AND status IN ('PENDING','FAILED')", arrayOf(p.table,p.uuid,org,p.id))
+                                writable.execSQL("UPDATE sync_outbox SET status='SENT',attempts=attempts+1,last_error='' WHERE id=? AND organization_uuid=? AND status IN ('PENDING','FAILED')", arrayOf(p.id,org))
                                 writable.execSQL("INSERT INTO sync_entity_versions(entity_table,entity_uuid,version) VALUES(?,?,?) ON CONFLICT(entity_table,entity_uuid) DO UPDATE SET version=MAX(sync_entity_versions.version,excluded.version)", arrayOf(p.table,p.uuid,ackVersion))
                             }
                             ok -> {
                                 writable.execSQL("UPDATE sync_outbox SET last_error='SERVER_ACK_VERSION_MISSING' WHERE id=? AND organization_uuid=? AND status IN ('PENDING','FAILED')", arrayOf(p.id,org))
                             }
                             conflict != null -> {
-                                writable.execSQL("UPDATE sync_outbox SET status='FAILED',attempts=attempts+1,last_error=? WHERE entity_table=? AND entity_uuid=? AND organization_uuid=? AND id<=? AND status IN ('PENDING','FAILED')", arrayOf("CONFLICT_REMOTE_VERSION_${conflict.optLong("expected_version")}",p.table,p.uuid,org,p.id))
+                                writable.execSQL("UPDATE sync_outbox SET status='FAILED',attempts=attempts+1,last_error=? WHERE id=? AND organization_uuid=? AND status IN ('PENDING','FAILED')", arrayOf("CONFLICT_REMOTE_VERSION_${conflict.optLong("expected_version")}",p.id,org))
                                 writable.execSQL("""INSERT INTO sync_conflicts(entity_table,entity_uuid,local_payload,remote_payload,detected_at,resolution)
                                     SELECT ?,?,?,?,datetime('now'),'OPEN'
                                     WHERE NOT EXISTS(SELECT 1 FROM sync_conflicts WHERE entity_table=? AND entity_uuid=? AND resolution='OPEN')""",
@@ -144,6 +187,12 @@ class BaqalatiSyncWorker(context: Context, params: WorkerParameters) : Worker(co
             if (runAttemptCount < 5) Result.retry() else Result.failure()
         }
     }
+    private fun JSONObject.stringOrNull(key: String): String? =
+        if (!has(key) || isNull(key)) null else optString(key).takeIf { it.isNotBlank() }
+
+    private fun JSONObject.numberOrNull(key: String): Double? =
+        if (!has(key) || isNull(key)) null else optDouble(key).takeIf { it.isFinite() }
+
     private data class Pending(val id:Long,val event:String,val table:String,val uuid:String,val operation:String,val payload:String,val baseVersion:Long,val deviceUuid:String)
 
     companion object {

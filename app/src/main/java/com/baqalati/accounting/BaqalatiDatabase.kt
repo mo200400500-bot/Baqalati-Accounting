@@ -58,10 +58,19 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
         db.setForeignKeyConstraintsEnabled(true)
     }
 
+    private fun addColumnIfMissing(db: SQLiteDatabase, table: String, column: String, definition: String) {
+        val columns = db.rawQuery("PRAGMA table_info(`$table`)", null).use { cursor ->
+            buildSet {
+                while (cursor.moveToNext()) add(cursor.getString(cursor.getColumnIndexOrThrow("name")))
+            }
+        }
+        if (column !in columns) db.execSQL("ALTER TABLE `$table` ADD COLUMN `$column` $definition")
+    }
+
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
-            runCatching { db.execSQL("ALTER TABLE cash_entries ADD COLUMN party_id INTEGER") }
-            runCatching { db.execSQL("ALTER TABLE cash_entries ADD COLUMN party_type TEXT") }
+            addColumnIfMissing(db, "cash_entries", "party_id", "INTEGER")
+            addColumnIfMissing(db, "cash_entries", "party_type", "TEXT")
             db.execSQL("""
                 UPDATE cash_entries
                 SET party_id = (SELECT i.party_id FROM invoices i WHERE i.id = cash_entries.source_id),
@@ -93,8 +102,8 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(created_at)")
         }
         if (oldVersion < 5) {
-            runCatching { db.execSQL("ALTER TABLE products ADD COLUMN category TEXT NOT NULL DEFAULT 'عام'") }
-            runCatching { db.execSQL("ALTER TABLE invoice_items ADD COLUMN unit_name TEXT NOT NULL DEFAULT ''") }
+            addColumnIfMissing(db, "products", "category", "TEXT NOT NULL DEFAULT 'عام'")
+            addColumnIfMissing(db, "invoice_items", "unit_name", "TEXT NOT NULL DEFAULT ''")
             db.execSQL("CREATE TABLE IF NOT EXISTS product_units(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id INTEGER NOT NULL,unit_name TEXT NOT NULL,factor REAL NOT NULL DEFAULT 1,price REAL NOT NULL DEFAULT 0,barcode TEXT NOT NULL DEFAULT '',FOREIGN KEY(product_id) REFERENCES products(id))")
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_product_units_pid ON product_units(product_id)")
         }
@@ -106,15 +115,17 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
             db.execSQL("CREATE TABLE IF NOT EXISTS party_balances(party_id INTEGER NOT NULL,currency_code TEXT NOT NULL,balance REAL NOT NULL DEFAULT 0,PRIMARY KEY(party_id,currency_code),FOREIGN KEY(party_id) REFERENCES parties(id) ON DELETE CASCADE)")
             db.execSQL("INSERT OR IGNORE INTO party_balances(party_id,currency_code,balance) SELECT id,'YER',balance FROM parties")
             listOf(
-                "ALTER TABLE invoices ADD COLUMN currency_code TEXT NOT NULL DEFAULT 'YER'",
-                "ALTER TABLE invoices ADD COLUMN exchange_rate REAL NOT NULL DEFAULT 1",
-                "ALTER TABLE cash_entries ADD COLUMN currency_code TEXT NOT NULL DEFAULT 'YER'",
-                "ALTER TABLE cash_entries ADD COLUMN exchange_rate REAL NOT NULL DEFAULT 1",
-                "ALTER TABLE journal_entries ADD COLUMN currency_code TEXT NOT NULL DEFAULT 'YER'",
-                "ALTER TABLE journal_entries ADD COLUMN exchange_rate REAL NOT NULL DEFAULT 1",
-                "ALTER TABLE expenses ADD COLUMN currency_code TEXT NOT NULL DEFAULT 'YER'",
-                "ALTER TABLE expenses ADD COLUMN exchange_rate REAL NOT NULL DEFAULT 1"
-            ).forEach { sql -> runCatching { db.execSQL(sql) } }
+                Triple("invoices", "currency_code", "TEXT NOT NULL DEFAULT 'YER'"),
+                Triple("invoices", "exchange_rate", "REAL NOT NULL DEFAULT 1"),
+                Triple("cash_entries", "currency_code", "TEXT NOT NULL DEFAULT 'YER'"),
+                Triple("cash_entries", "exchange_rate", "REAL NOT NULL DEFAULT 1"),
+                Triple("journal_entries", "currency_code", "TEXT NOT NULL DEFAULT 'YER'"),
+                Triple("journal_entries", "exchange_rate", "REAL NOT NULL DEFAULT 1"),
+                Triple("expenses", "currency_code", "TEXT NOT NULL DEFAULT 'YER'"),
+                Triple("expenses", "exchange_rate", "REAL NOT NULL DEFAULT 1")
+            ).forEach { (table, column, definition) ->
+                addColumnIfMissing(db, table, column, definition)
+            }
             db.execSQL("UPDATE cash_accounts SET balance=(SELECT COALESCE(SUM(CASE WHEN type='IN' THEN amount ELSE -amount END),0) FROM cash_entries WHERE currency_code='YER') WHERE currency_code='YER'")
         }
         if (oldVersion < 7) {
@@ -626,21 +637,32 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
         val normalizedCode = code.trim().uppercase(Locale.US)
         require(normalizedCode.isNotBlank()) { "رمز العملة غير صحيح" }
         require(normalizedCode != "YER" || active) { "لا يمكن تعطيل الريال اليمني لأنه العملة الأساسية للحسابات" }
-        if (!active) {
-            val db = readableDatabase
-            val inUse = listOf(
-                "SELECT 1 FROM invoices WHERE currency_code=? LIMIT 1",
-                "SELECT 1 FROM cash_entries WHERE currency_code=? LIMIT 1",
-                "SELECT 1 FROM journal_entries WHERE currency_code=? LIMIT 1",
-                "SELECT 1 FROM expenses WHERE currency_code=? LIMIT 1",
-                "SELECT 1 FROM party_balances WHERE currency_code=? LIMIT 1",
-                "SELECT 1 FROM annual_opening_balances WHERE currency_code=? LIMIT 1",
-                "SELECT 1 FROM cash_accounts WHERE currency_code=? AND ABS(balance)>0.000001 LIMIT 1"
-            ).any { sql -> db.rawQuery(sql, arrayOf(normalizedCode)).use { it.moveToFirst() } }
-            require(!inUse) { "لا يمكن إيقاف $normalizedCode لأنها مستخدمة في حركات أو أرصدة محفوظة" }
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            if (!active) {
+                val inUse = listOf(
+                    "SELECT 1 FROM invoices WHERE currency_code=? LIMIT 1",
+                    "SELECT 1 FROM cash_entries WHERE currency_code=? LIMIT 1",
+                    "SELECT 1 FROM journal_entries WHERE currency_code=? LIMIT 1",
+                    "SELECT 1 FROM expenses WHERE currency_code=? LIMIT 1",
+                    "SELECT 1 FROM party_balances WHERE currency_code=? LIMIT 1",
+                    "SELECT 1 FROM annual_opening_balances WHERE currency_code=? LIMIT 1",
+                    "SELECT 1 FROM cash_accounts WHERE currency_code=? AND ABS(balance)>0.000001 LIMIT 1"
+                ).any { sql -> db.rawQuery(sql, arrayOf(normalizedCode)).use { it.moveToFirst() } }
+                require(!inUse) { "لا يمكن إيقاف $normalizedCode لأنها مستخدمة في حركات أو أرصدة محفوظة" }
+            }
+            val updated = db.update(
+                "currencies",
+                values { put("active", if (active) 1 else 0) },
+                "code=?",
+                arrayOf(normalizedCode)
+            )
+            check(updated == 1) { "العملة غير معرفة: $normalizedCode" }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
-        val updated = writableDatabase.update("currencies", values { put("active", if (active) 1 else 0) }, "code=?", arrayOf(normalizedCode))
-        check(updated == 1) { "العملة غير معرفة: $normalizedCode" }
     }
 
     fun updateCurrencyRate(code: String, rateToYer: Double) {
@@ -1001,15 +1023,23 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
 
     fun dashboard(): Dashboard {
         val db = readableDatabase
+        val todaySales = db.scalar("SELECT COALESCE(SUM(total*exchange_rate),0) FROM invoices WHERE type='SALE' AND date(created_at)=date('now','localtime')")
+        val todayCostOfSales = db.scalar("SELECT COALESCE(SUM(cost_total),0) FROM invoices WHERE type='SALE' AND date(created_at)=date('now','localtime')")
+        val todayManualOut = db.scalar("SELECT COALESCE(SUM(amount*exchange_rate),0) FROM cash_entries WHERE type='OUT' AND source='MANUAL' AND date(created_at)=date('now','localtime')")
+        val todayRecordedExpenses = db.scalar("SELECT COALESCE(SUM(amount*exchange_rate),0) FROM expenses WHERE date(created_at)=date('now','localtime')")
+        val todayOtherIncome = db.scalar("SELECT COALESCE(SUM(amount*exchange_rate),0) FROM cash_entries WHERE type='IN' AND source='MANUAL' AND date(created_at)=date('now','localtime')")
+        val todayExpenses = todayManualOut + todayRecordedExpenses
         return Dashboard(
             stockValue = db.scalar("SELECT COALESCE(SUM(qty*cost),0) FROM products WHERE active=1"),
             cash = db.scalar("SELECT COALESCE(SUM(CASE WHEN type='IN' THEN amount*exchange_rate ELSE -amount*exchange_rate END),0) FROM cash_entries"),
-            todaySales = db.scalar("SELECT COALESCE(SUM(total*exchange_rate),0) FROM invoices WHERE type='SALE' AND date(created_at)=date('now','localtime')"),
+            todaySales = todaySales,
             customerDebt = db.scalar("SELECT COALESCE(SUM(balance),0) FROM parties WHERE type='CUSTOMER'"),
             supplierDebt = db.scalar("SELECT COALESCE(SUM(balance),0) FROM parties WHERE type='SUPPLIER'"),
             lowStock = db.scalar("SELECT COUNT(*) FROM products WHERE active=1 AND qty<=min_qty").toInt(),
             totalStockQty = db.scalar("SELECT COALESCE(SUM(qty),0) FROM products WHERE active=1"),
-            todayCreditSalesQty = db.scalar("SELECT COALESCE(SUM(qty),0) FROM invoices WHERE type='SALE' AND (total - paid) > 0.0001 AND date(created_at)=date('now','localtime')")
+            todayCreditSalesQty = db.scalar("SELECT COALESCE(SUM(qty),0) FROM invoices WHERE type='SALE' AND (total - paid) > 0.0001 AND date(created_at)=date('now','localtime')"),
+            todayExpenses = todayExpenses,
+            todayNetProfit = todaySales - todayCostOfSales - todayExpenses + todayOtherIncome
         )
     }
 
@@ -1070,6 +1100,31 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
                 "مرفوض: سعر بيع ${unit.unitName} أقل من تكلفتها (${unitCost})"
             }
         }
+    }
+
+    private fun verifiedInvoiceUnit(
+        db: SQLiteDatabase,
+        productId: Long,
+        baseUnit: String,
+        line: InvoiceDraftLine
+    ): Pair<String, Double> {
+        val unitName = line.unit.trim().ifBlank { baseUnit }
+        val expectedFactor = if (unitName == baseUnit) {
+            1.0
+        } else {
+            db.rawQuery(
+                "SELECT factor FROM product_units WHERE product_id=? AND unit_name=? ORDER BY id LIMIT 1",
+                arrayOf(productId.toString(), unitName)
+            ).use { c ->
+                if (!c.moveToFirst()) error("وحدة الصنف $unitName غير معرفة لهذا المنتج")
+                c.getDouble(0)
+            }
+        }
+        require(expectedFactor.isFinite() && expectedFactor > 0.0 &&
+            line.unitFactor.isFinite() && line.unitFactor > 0.0 &&
+            kotlin.math.abs(expectedFactor - line.unitFactor) <= 0.000001
+        ) { "معامل تحويل وحدة $unitName غير مطابق لتعريف الصنف" }
+        return unitName to expectedFactor
     }
 
     fun addProduct(
@@ -1310,11 +1365,12 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
                 require(line.qty.isFinite() && line.unitPrice.isFinite() && line.unitFactor.isFinite() && line.qty > 0 && line.unitPrice >= 0 && line.unitFactor > 0) { "الكمية والسعر والوحدة يجب أن تكون أرقاماً صحيحة لكل صنف" }
                 val p = db.rawQuery("SELECT name,cost,price,qty,unit FROM products WHERE id=? AND active=1", arrayOf(line.productId.toString())).use { c ->
                     if (!c.moveToFirst()) error("أحد الأصناف غير موجود")
-                    val baseQty = line.qty * line.unitFactor
+                    val (unitName, unitFactor) = verifiedInvoiceUnit(db, line.productId, c.getString(4), line)
+                    val baseQty = line.qty * unitFactor
                     ResolvedLine(
                         productId = line.productId,
                         name = c.getString(0),
-                        unitName = line.unit.ifBlank { c.getString(4) },
+                        unitName = unitName,
                         qty = line.qty,
                         baseQty = baseQty,
                         unitPrice = line.unitPrice,
@@ -1322,7 +1378,7 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
                         oldQty = c.getDouble(3)
                     )
                 }
-                val unitCost = p.oldCost * line.unitFactor
+                val unitCost = p.oldCost * (p.baseQty / line.qty)
                 require(p.baseQty.isFinite() && unitCost.isFinite()) { "قيمة أو كمية أحد الأصناف خارج النطاق الحسابي" }
                 if (type == "SALE" && (line.unitPrice * exchangeRate) + 0.000001 < unitCost) {
                     error("مرفوض: لا يمكن بيع (${p.name}) بسعر (${String.format(Locale.US, "%,.2f", line.unitPrice)}) أقل من سعر التكلفة (${String.format(Locale.US, "%,.2f", unitCost / exchangeRate)})")
@@ -1332,7 +1388,7 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
                 costTotal += p.baseQty * p.oldCost
                 resolved.add(p)
             }
-            require(total.isFinite() && totalBaseQty.isFinite() && costTotal.isFinite() && (total * exchangeRate).isFinite() && (costTotal * exchangeRate).isFinite()) {
+            require(total.isFinite() && totalBaseQty.isFinite() && costTotal.isFinite() && (total * exchangeRate).isFinite()) {
                 "إجمالي الفاتورة خارج النطاق الحسابي"
             }
 
@@ -1441,7 +1497,7 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
                 adjustCashAccount(db, currencyCode, cashDelta)
             }
 
-            val cogsBase = costTotal * exchangeRate
+            val cogsBase = costTotal
             if (type == "PURCHASE") {
                 journal(db, "INVOICE_PURCHASE", invoiceId, "INVENTORY", total * exchangeRate, 0.0, stamp)
                 journal(db, "INVOICE_PURCHASE", invoiceId, "CASH", 0.0, paid * exchangeRate, stamp)
@@ -1496,6 +1552,30 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
             val type = oldInv.type
             val customerOrSupplier = if (type == "SALE") "CUSTOMER" else "SUPPLIER"
 
+            if (type == "PURCHASE") {
+                db.rawQuery(
+                    """
+                    SELECT p.name, p.qty,
+                           SUM(ii.qty * COALESCE(
+                               (SELECT pu.factor FROM product_units pu
+                                WHERE pu.product_id=ii.product_id AND pu.unit_name=ii.unit_name LIMIT 1),
+                               1.0
+                           ))
+                    FROM invoice_items ii
+                    JOIN products p ON p.id=ii.product_id
+                    WHERE ii.invoice_id=?
+                    GROUP BY p.id, p.name, p.qty
+                    """.trimIndent(),
+                    arrayOf(invoiceId.toString())
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        require(c.getDouble(1) + 0.000001 >= c.getDouble(2)) {
+                            "لا يمكن تعديل فاتورة الشراء: الكمية المتاحة من (${c.getString(0)}) أقل من الكمية الأصلية"
+                        }
+                    }
+                }
+            }
+
             if (partyId != null) {
                 db.rawQuery("SELECT id FROM parties WHERE id=? AND type=?", arrayOf(partyId.toString(), customerOrSupplier)).use {
                     if (!it.moveToFirst()) error("الحساب المحدد غير صحيح")
@@ -1515,7 +1595,7 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
                     val pid = c.getLong(0)
                     val oldBaseQty = c.getDouble(1)
                     val revertDelta = if (type == "SALE") oldBaseQty else -oldBaseQty
-                    db.execSQL("UPDATE products SET qty = MAX(0, qty + ?) WHERE id=?", arrayOf(revertDelta, pid))
+                    db.execSQL("UPDATE products SET qty = qty + ? WHERE id=?", arrayOf(revertDelta, pid))
                 }
             }
 
@@ -1554,11 +1634,12 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
                 require(line.qty.isFinite() && line.unitPrice.isFinite() && line.unitFactor.isFinite() && line.qty > 0 && line.unitPrice >= 0 && line.unitFactor > 0) { "الكمية والسعر والوحدة يجب أن تكون أرقاماً صحيحة لكل صنف" }
                 val p = db.rawQuery("SELECT name,cost,price,qty,unit FROM products WHERE id=? AND active=1", arrayOf(line.productId.toString())).use { c ->
                     if (!c.moveToFirst()) error("أحد الأصناف غير موجود")
-                    val baseQty = line.qty * line.unitFactor
+                    val (unitName, unitFactor) = verifiedInvoiceUnit(db, line.productId, c.getString(4), line)
+                    val baseQty = line.qty * unitFactor
                     ResolvedLine(
                         productId = line.productId,
                         name = c.getString(0),
-                        unitName = line.unit.ifBlank { c.getString(4) },
+                        unitName = unitName,
                         qty = line.qty,
                         baseQty = baseQty,
                         unitPrice = line.unitPrice,
@@ -1566,7 +1647,7 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
                         oldQty = c.getDouble(3)
                     )
                 }
-                val unitCost = p.oldCost * line.unitFactor
+                val unitCost = p.oldCost * (p.baseQty / line.qty)
                 require(p.baseQty.isFinite() && unitCost.isFinite()) { "قيمة أو كمية أحد الأصناف خارج النطاق الحسابي" }
                 if (type == "SALE" && (line.unitPrice * exchangeRate) + 0.000001 < unitCost) {
                     error("مرفوض: لا يمكن بيع (${p.name}) بسعر (${String.format(Locale.US, "%,.2f", line.unitPrice)}) أقل من سعر التكلفة (${String.format(Locale.US, "%,.2f", unitCost / exchangeRate)})")
@@ -1576,7 +1657,7 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
                 costTotal += p.baseQty * p.oldCost
                 resolved.add(p)
             }
-            require(total.isFinite() && totalBaseQty.isFinite() && costTotal.isFinite() && (total * exchangeRate).isFinite() && (costTotal * exchangeRate).isFinite()) {
+            require(total.isFinite() && totalBaseQty.isFinite() && costTotal.isFinite() && (total * exchangeRate).isFinite()) {
                 "إجمالي الفاتورة خارج النطاق الحسابي"
             }
 
@@ -1683,7 +1764,7 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
                 adjustCashAccount(db, currencyCode, cashDelta)
             }
 
-            val cogsBase = costTotal * exchangeRate
+            val cogsBase = costTotal
             if (type == "PURCHASE") {
                 journal(db, "INVOICE_PURCHASE", invoiceId, "INVENTORY", total * exchangeRate, 0.0, stamp)
                 journal(db, "INVOICE_PURCHASE", invoiceId, "CASH", 0.0, paid * exchangeRate, stamp)
@@ -2267,7 +2348,9 @@ data class Dashboard(
     val supplierDebt: Double,
     val lowStock: Int,
     val totalStockQty: Double = 0.0,
-    val todayCreditSalesQty: Double = 0.0
+    val todayCreditSalesQty: Double = 0.0,
+    val todayExpenses: Double = 0.0,
+    val todayNetProfit: Double = 0.0
 )
 
 data class ReportSummary(
