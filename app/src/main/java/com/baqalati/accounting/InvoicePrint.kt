@@ -173,7 +173,7 @@ object InvoicePrint {
             val safeNum = invoiceNumber.replace(Regex("[^A-Za-z0-9_\\-]"), "_")
             val file = File(dir, "invoice_${safeNum}_${System.currentTimeMillis()}.png")
             FileOutputStream(file).use { out ->
-                bmp.compress(Bitmap.CompressFormat.PNG, 96, out)
+                check(bmp.compress(Bitmap.CompressFormat.PNG, 96, out)) { "تعذر إنشاء صورة الملف" }
                 out.flush()
             }
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)

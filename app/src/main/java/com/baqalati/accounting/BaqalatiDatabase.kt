@@ -9,7 +9,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
-internal const val BAQALATI_DATABASE_VERSION = 15
+internal const val BAQALATI_DATABASE_VERSION = 16
 
 class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") : SQLiteOpenHelper(context, databaseName, null, BAQALATI_DATABASE_VERSION) {
     override fun onCreate(db: SQLiteDatabase) {
@@ -17,8 +17,8 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
         db.execSQL("CREATE TABLE product_units(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id INTEGER NOT NULL,unit_name TEXT NOT NULL,factor REAL NOT NULL DEFAULT 1,price REAL NOT NULL DEFAULT 0,barcode TEXT NOT NULL DEFAULT '',FOREIGN KEY(product_id) REFERENCES products(id))")
         db.execSQL("CREATE TABLE parties(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,phone TEXT NOT NULL DEFAULT '',type TEXT NOT NULL CHECK(type IN ('CUSTOMER','SUPPLIER')),balance REAL NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE invoices(id INTEGER PRIMARY KEY AUTOINCREMENT,number TEXT NOT NULL UNIQUE,type TEXT NOT NULL,party_id INTEGER,product_id INTEGER NOT NULL,qty REAL NOT NULL,unit_price REAL NOT NULL,total REAL NOT NULL,paid REAL NOT NULL,cost_total REAL NOT NULL,created_at TEXT NOT NULL,FOREIGN KEY(party_id) REFERENCES parties(id),FOREIGN KEY(product_id) REFERENCES products(id))")
-        db.execSQL("CREATE TABLE invoice_items(id INTEGER PRIMARY KEY AUTOINCREMENT,invoice_id INTEGER NOT NULL,product_id INTEGER NOT NULL,unit_name TEXT NOT NULL DEFAULT '',qty REAL NOT NULL,unit_price REAL NOT NULL,total REAL NOT NULL,cost_total REAL NOT NULL,FOREIGN KEY(invoice_id) REFERENCES invoices(id),FOREIGN KEY(product_id) REFERENCES products(id))")
-        db.execSQL("CREATE TABLE stock_movements(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id INTEGER NOT NULL,qty_change REAL NOT NULL,unit_cost REAL NOT NULL,source TEXT NOT NULL,source_id INTEGER NOT NULL,created_at TEXT NOT NULL)")
+        db.execSQL("CREATE TABLE invoice_items(id INTEGER PRIMARY KEY AUTOINCREMENT,invoice_id INTEGER NOT NULL,product_id INTEGER NOT NULL,unit_name TEXT NOT NULL DEFAULT '',qty REAL NOT NULL,unit_price REAL NOT NULL,total REAL NOT NULL,cost_total REAL NOT NULL,unit_factor REAL NOT NULL DEFAULT 1,base_qty REAL NOT NULL DEFAULT 0,FOREIGN KEY(invoice_id) REFERENCES invoices(id),FOREIGN KEY(product_id) REFERENCES products(id))")
+        db.execSQL("CREATE TABLE stock_movements(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id INTEGER NOT NULL,qty_change REAL NOT NULL,unit_cost REAL NOT NULL,source TEXT NOT NULL,source_id INTEGER NOT NULL,created_at TEXT NOT NULL,value_delta REAL NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE cash_entries(id INTEGER PRIMARY KEY AUTOINCREMENT,type TEXT NOT NULL,amount REAL NOT NULL,note TEXT NOT NULL,source TEXT NOT NULL DEFAULT 'MANUAL',source_id INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL,party_id INTEGER,party_type TEXT)")
         db.execSQL("CREATE TABLE journal_entries(id INTEGER PRIMARY KEY AUTOINCREMENT,source TEXT NOT NULL,source_id INTEGER NOT NULL,account TEXT NOT NULL,debit REAL NOT NULL DEFAULT 0,credit REAL NOT NULL DEFAULT 0,created_at TEXT NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS journal_vouchers(id INTEGER PRIMARY KEY AUTOINCREMENT,number TEXT NOT NULL UNIQUE,description TEXT NOT NULL,reference TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL)")
@@ -46,6 +46,7 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
         db.execSQL("CREATE INDEX idx_stock_product ON stock_movements(product_id)")
         db.execSQL("CREATE INDEX idx_journal_source ON journal_entries(source,source_id)")
         db.execSQL("CREATE INDEX idx_cash_party_date ON cash_entries(party_id,created_at)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_cash_date ON cash_entries(created_at)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(created_at)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_product_units_pid ON product_units(product_id)")
         installSyncInfrastructure(db)
@@ -170,6 +171,28 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
                     OR EXISTS(SELECT 1 FROM sync_entity_versions)
                     OR EXISTS(SELECT 1 FROM sync_inbox)
                     OR EXISTS(SELECT 1 FROM sync_runtime WHERE pull_cursor>0 OR last_sync_at<>''))""")
+        }
+        if (oldVersion < 16) {
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_cash_date ON cash_entries(created_at)")
+            addColumnIfMissing(db, "invoice_items", "unit_factor", "REAL NOT NULL DEFAULT 1")
+            addColumnIfMissing(db, "invoice_items", "base_qty", "REAL NOT NULL DEFAULT 0")
+            addColumnIfMissing(db, "stock_movements", "value_delta", "REAL NOT NULL DEFAULT 0")
+            db.execSQL("UPDATE sync_apply_state SET applying=1 WHERE id=1")
+            db.execSQL("UPDATE stock_movements SET value_delta=qty_change*unit_cost WHERE value_delta=0")
+            // Best-effort legacy backfill: preserve the factor currently known for each named unit.
+            // Rows with no matching unit retain factor=1 and are explicitly not guessed further.
+            db.execSQL("""UPDATE invoice_items
+                SET unit_factor=COALESCE((SELECT pu.factor FROM product_units pu
+                    WHERE pu.product_id=invoice_items.product_id
+                      AND lower(trim(pu.unit_name))=lower(trim(invoice_items.unit_name))
+                    ORDER BY pu.id LIMIT 1),1.0),
+                    base_qty=qty*COALESCE((SELECT pu.factor FROM product_units pu
+                    WHERE pu.product_id=invoice_items.product_id
+                      AND lower(trim(pu.unit_name))=lower(trim(invoice_items.unit_name))
+                    ORDER BY pu.id LIMIT 1),1.0)
+                WHERE base_qty=0""")
+            installSyncPayloadInfrastructure(db)
+            db.execSQL("UPDATE sync_apply_state SET applying=0 WHERE id=1")
         }
     }
 
@@ -324,7 +347,7 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
                 }
                 if (table in setOf("stock_movements", "cash_entries", "journal_entries")) {
                     val sourceUuid = when (table) {
-                        "stock_movements" -> "CASE WHEN $alias.source IN ('SALE','PURCHASE') THEN (SELECT sync_uuid FROM invoices WHERE id=$alias.source_id) WHEN $alias.source IN ('OPENING','ADJUSTMENT') THEN (SELECT sync_uuid FROM products WHERE id=$alias.source_id) END"
+                        "stock_movements" -> "CASE WHEN $alias.source IN ('SALE','PURCHASE') THEN (SELECT sync_uuid FROM invoices WHERE id=$alias.source_id) WHEN $alias.source IN ('OPENING','ADJUSTMENT','REVALUATION') THEN (SELECT sync_uuid FROM products WHERE id=$alias.source_id) END"
                         "cash_entries" -> "CASE WHEN $alias.source IN ('SALE','PURCHASE') THEN (SELECT sync_uuid FROM invoices WHERE id=$alias.source_id) WHEN $alias.source='SETTLEMENT' THEN (SELECT sync_uuid FROM parties WHERE id=$alias.source_id) WHEN $alias.source='EXPENSE' THEN (SELECT sync_uuid FROM expenses WHERE id=$alias.source_id) END"
                         else -> "CASE WHEN $alias.source IN ('INVOICE_SALE','INVOICE_PURCHASE') THEN (SELECT sync_uuid FROM invoices WHERE id=$alias.source_id) WHEN $alias.source='EXPENSE' THEN (SELECT sync_uuid FROM expenses WHERE id=$alias.source_id) WHEN $alias.source='CASH_MANUAL' THEN (SELECT sync_uuid FROM cash_entries WHERE id=$alias.source_id) WHEN $alias.source='MANUAL_VOUCHER' THEN (SELECT sync_uuid FROM journal_vouchers WHERE id=$alias.source_id) WHEN $alias.source IN ('OPENING_STOCK','PRODUCT_ADJUSTMENT') THEN (SELECT sync_uuid FROM products WHERE id=$alias.source_id) END"
                     }
@@ -747,36 +770,38 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
         arrayOf(partyId.toString())
     ).use { c -> buildMap { while (c.moveToNext()) put(c.getString(0), c.getDouble(1)) } }
 
-    fun invoices(type: String? = null, allRecords: Boolean = false): List<Invoice> {
-        val rowLimit = if (allRecords) "" else "LIMIT 200"
-        val sql = if (type == null) {
-            """
-            SELECT i.id,i.number,i.type,COALESCE(p.name,''),
-                   COALESCE((SELECT GROUP_CONCAT(pr2.name || CASE WHEN COALESCE(ii.unit_name,'')<>'' THEN ' (' || ii.unit_name || ')' ELSE '' END || ' × ' || ii.qty, ' + ')
-                             FROM invoice_items ii JOIN products pr2 ON pr2.id=ii.product_id
-                             WHERE ii.invoice_id=i.id), pr.name) AS items_summary,
-                   i.qty,i.unit_price,i.total,i.paid,i.created_at,i.currency_code,i.exchange_rate,i.party_id
-            FROM invoices i
-            LEFT JOIN parties p ON p.id=i.party_id
-            JOIN products pr ON pr.id=i.product_id
-            ORDER BY i.id DESC $rowLimit
-            """.trimIndent()
-        } else {
-            """
-            SELECT i.id,i.number,i.type,COALESCE(p.name,''),
-                   COALESCE((SELECT GROUP_CONCAT(pr2.name || CASE WHEN COALESCE(ii.unit_name,'')<>'' THEN ' (' || ii.unit_name || ')' ELSE '' END || ' × ' || ii.qty, ' + ')
-                             FROM invoice_items ii JOIN products pr2 ON pr2.id=ii.product_id
-                             WHERE ii.invoice_id=i.id), pr.name) AS items_summary,
-                   i.qty,i.unit_price,i.total,i.paid,i.created_at,i.currency_code,i.exchange_rate,i.party_id
-            FROM invoices i
-            LEFT JOIN parties p ON p.id=i.party_id
-            JOIN products pr ON pr.id=i.product_id
-            WHERE i.type=?
-            ORDER BY i.id DESC $rowLimit
-            """.trimIndent()
+    fun invoices(
+        type: String? = null,
+        allRecords: Boolean = false,
+        fromDate: String? = null,
+        toDate: String? = null,
+        search: String? = null
+    ): List<Invoice> {
+        val clauses = mutableListOf<String>()
+        val args = mutableListOf<String>()
+        if (type != null) { clauses += "i.type=?"; args += type }
+        if (!fromDate.isNullOrBlank()) { clauses += "substr(i.created_at,1,10)>=?"; args += fromDate }
+        if (!toDate.isNullOrBlank()) { clauses += "substr(i.created_at,1,10)<=?"; args += toDate }
+        if (!search.isNullOrBlank()) {
+            clauses += "(i.number LIKE ? OR COALESCE(p.name,'') LIKE ? OR EXISTS(SELECT 1 FROM invoice_items sx JOIN products sp ON sp.id=sx.product_id WHERE sx.invoice_id=i.id AND sp.name LIKE ?))"
+            val pattern = "%${search.trim()}%"
+            args += pattern; args += pattern; args += pattern
         }
-        val args = if (type == null) null else arrayOf(type)
-        return readableDatabase.rawQuery(sql, args).use { c ->
+        val where = if (clauses.isEmpty()) "" else "WHERE ${clauses.joinToString(" AND ")}"
+        val rowLimit = if (allRecords) "" else "LIMIT 200"
+        val sql = """
+            SELECT i.id,i.number,i.type,COALESCE(p.name,''),
+                   COALESCE((SELECT GROUP_CONCAT(pr2.name || CASE WHEN COALESCE(ii.unit_name,'')<>'' THEN ' (' || ii.unit_name || ')' ELSE '' END || ' × ' || ii.qty, ' + ')
+                             FROM invoice_items ii JOIN products pr2 ON pr2.id=ii.product_id
+                             WHERE ii.invoice_id=i.id), pr.name) AS items_summary,
+                   i.qty,i.unit_price,i.total,i.paid,i.created_at,i.currency_code,i.exchange_rate,i.party_id
+            FROM invoices i
+            LEFT JOIN parties p ON p.id=i.party_id
+            JOIN products pr ON pr.id=i.product_id
+            $where
+            ORDER BY i.id DESC $rowLimit
+        """.trimIndent()
+        return readableDatabase.rawQuery(sql, args.toTypedArray().takeIf { it.isNotEmpty() }).use { c ->
             buildList {
                 while (c.moveToNext()) add(
                     Invoice(
@@ -812,7 +837,7 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
             """
             SELECT ii.product_id, pr.name, COALESCE(NULLIF(ii.unit_name,''), pr.unit) AS u_name,
                    ii.qty, ii.unit_price,
-                   COALESCE((SELECT pu.factor FROM product_units pu WHERE pu.product_id=ii.product_id AND pu.unit_name=ii.unit_name LIMIT 1), 1.0) AS factor
+                   COALESCE((SELECT pu.factor FROM product_units pu WHERE pu.product_id=ii.product_id AND lower(trim(pu.unit_name))=lower(trim(ii.unit_name)) LIMIT 1), 1.0) AS factor
             FROM invoice_items ii
             JOIN products pr ON pr.id = ii.product_id
             WHERE ii.invoice_id=?
@@ -838,7 +863,12 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
         return header.copy(lines = lines)
     }
 
-    fun cashEntries(allRecords: Boolean = false): List<CashEntry> {
+    fun cashEntries(allRecords: Boolean = false, fromDate: String? = null, toDate: String? = null): List<CashEntry> {
+        val clauses = mutableListOf<String>()
+        val args = mutableListOf<String>()
+        if (!fromDate.isNullOrBlank()) { clauses += "substr(c.created_at,1,10)>=?"; args += fromDate }
+        if (!toDate.isNullOrBlank()) { clauses += "substr(c.created_at,1,10)<=?"; args += toDate }
+        val where = if (clauses.isEmpty()) "" else "WHERE ${clauses.joinToString(" AND ")}"
         val rowLimit = if (allRecords) "" else "LIMIT 200"
         return readableDatabase.rawQuery(
             """
@@ -848,9 +878,10 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
                    c.source, c.currency_code, c.exchange_rate
             FROM cash_entries c
             LEFT JOIN parties p ON p.id = c.party_id
+            $where
             ORDER BY c.id DESC $rowLimit
             """.trimIndent(),
-            null
+            args.toTypedArray().takeIf { it.isNotEmpty() }
         ).use { c ->
             buildList {
                 while (c.moveToNext()) {
@@ -873,11 +904,21 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
         }
     }
 
-    fun expenses(allRecords: Boolean = false): List<ExpenseEntry> {
+    fun expenses(allRecords: Boolean = false, fromDate: String? = null, toDate: String? = null, search: String? = null): List<ExpenseEntry> {
+        val clauses = mutableListOf<String>()
+        val args = mutableListOf<String>()
+        if (!fromDate.isNullOrBlank()) { clauses += "substr(created_at,1,10)>=?"; args += fromDate }
+        if (!toDate.isNullOrBlank()) { clauses += "substr(created_at,1,10)<=?"; args += toDate }
+        if (!search.isNullOrBlank()) {
+            clauses += "(title LIKE ? OR category LIKE ? OR party_name LIKE ?)"
+            val pattern = "%${search.trim()}%"
+            args += pattern; args += pattern; args += pattern
+        }
+        val where = if (clauses.isEmpty()) "" else "WHERE ${clauses.joinToString(" AND ")}"
         val rowLimit = if (allRecords) "" else "LIMIT 200"
         return readableDatabase.rawQuery(
-            "SELECT id, title, category, amount, party_name, from_cash, note, created_at, currency_code, exchange_rate FROM expenses ORDER BY id DESC $rowLimit",
-            null
+            "SELECT id, title, category, amount, party_name, from_cash, note, created_at, currency_code, exchange_rate FROM expenses $where ORDER BY id DESC $rowLimit",
+            args.toTypedArray().takeIf { it.isNotEmpty() }
         ).use { c ->
             buildList {
                 while (c.moveToNext()) {
@@ -901,7 +942,7 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
     }
 
     fun journalEntries(): List<JournalEntry> = readableDatabase.rawQuery(
-        "SELECT id,source,source_id,account,debit,credit,created_at FROM journal_entries ORDER BY id DESC LIMIT 150", null
+        "SELECT id,source,source_id,account,debit,credit,created_at FROM journal_entries ORDER BY id DESC", null
     ).use { c ->
         buildList {
             while (c.moveToNext()) add(
@@ -1173,6 +1214,7 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
                     put("product_id", id)
                     put("qty_change", openingQty)
                     put("unit_cost", cost)
+                    put("value_delta", openingQty * cost)
                     put("source", "OPENING")
                     put("source_id", id)
                     put("created_at", stamp)
@@ -1242,14 +1284,29 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
             val valueDiff = newStockValue - oldStockValue
             if (kotlin.math.abs(qtyDiff) > 0.000001 || kotlin.math.abs(valueDiff) > 0.000001) {
                 val stamp = now()
-                db.insertOrThrow("stock_movements", null, values {
-                    put("product_id", id)
-                    put("qty_change", qtyDiff)
-                    put("unit_cost", cost)
-                    put("source", "ADJUSTMENT")
-                    put("source_id", id)
-                    put("created_at", stamp)
-                })
+                if (kotlin.math.abs(qtyDiff) > 0.000001) {
+                    db.insertOrThrow("stock_movements", null, values {
+                        put("product_id", id)
+                        put("qty_change", qtyDiff)
+                        put("unit_cost", cost)
+                        put("value_delta", qtyDiff * cost)
+                        put("source", "ADJUSTMENT")
+                        put("source_id", id)
+                        put("created_at", stamp)
+                    })
+                }
+                val revaluation = existing.first * (cost - existing.second)
+                if (kotlin.math.abs(revaluation) > 0.000001) {
+                    db.insertOrThrow("stock_movements", null, values {
+                        put("product_id", id)
+                        put("qty_change", 0.0)
+                        put("unit_cost", cost)
+                        put("value_delta", revaluation)
+                        put("source", "REVALUATION")
+                        put("source_id", id)
+                        put("created_at", stamp)
+                    })
+                }
                 if (valueDiff > 0.000001) {
                     journal(db, "PRODUCT_ADJUSTMENT", id, "INVENTORY", valueDiff, 0.0, stamp)
                     journal(db, "PRODUCT_ADJUSTMENT", id, "STOCK_ADJUSTMENT", 0.0, valueDiff, stamp)
@@ -1266,18 +1323,37 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
     }
 
     private fun saveProductUnitsInternal(db: SQLiteDatabase, productId: Long, units: List<ProductUnitDraft>) {
-        db.delete("product_units", "product_id=?", arrayOf(productId.toString()))
-        units.forEach { u ->
-            val uName = u.unitName.trim()
-            if (uName.isNotEmpty() && u.factor > 0 && u.price >= 0) {
-                db.insertOrThrow("product_units", null, values {
-                    put("product_id", productId)
-                    put("unit_name", uName)
-                    put("factor", u.factor)
-                    put("price", u.price)
-                    put("barcode", u.barcode.trim())
-                })
+        val normalized = units.mapNotNull { draft ->
+            val name = draft.unitName.trim()
+            if (name.isEmpty()) null else {
+                require(draft.factor.isFinite() && draft.factor > 0.0) { "معامل الوحدة يجب أن يكون أكبر من صفر" }
+                require(draft.price.isFinite() && draft.price >= 0.0) { "سعر الوحدة غير صحيح" }
+                name to draft.copy(unitName = name, barcode = draft.barcode.trim())
             }
+        }
+        val baseUnit = db.rawQuery("SELECT unit FROM products WHERE id=?", arrayOf(productId.toString())).use { c ->
+            if (c.moveToFirst()) c.getString(0).trim() else ""
+        }
+        val duplicateName = normalized.groupBy { it.first.lowercase(Locale.ROOT) }.values.any { it.size > 1 }
+        require(!duplicateName) { "اسم الوحدة مكرر لهذا الصنف" }
+        require(normalized.none { it.first.equals(baseUnit, ignoreCase = true) }) { "لا يمكن تكرار اسم الوحدة الأساسية كوحدة إضافية" }
+        val barcodes = normalized.map { it.second.barcode }.filter { it.isNotBlank() }
+        require(barcodes.map { it.lowercase(Locale.ROOT) }.distinct().size == barcodes.size) { "باركود الوحدة مكرر" }
+        barcodes.forEach { barcode ->
+            db.rawQuery("SELECT 1 FROM products WHERE active=1 AND sku<>'' AND lower(sku)=lower(?) UNION ALL SELECT 1 FROM product_units WHERE product_id<>? AND barcode<>'' AND lower(barcode)=lower(?) LIMIT 1",
+                arrayOf(barcode, productId.toString(), barcode)).use { c ->
+                require(!c.moveToFirst()) { "باركود الوحدة مسجل مسبقاً لصنف آخر" }
+            }
+        }
+        db.delete("product_units", "product_id=?", arrayOf(productId.toString()))
+        normalized.forEach { (_, u) ->
+            db.insertOrThrow("product_units", null, values {
+                put("product_id", productId)
+                put("unit_name", u.unitName)
+                put("factor", u.factor)
+                put("price", u.price)
+                put("barcode", u.barcode)
+            })
         }
     }
 
@@ -1437,6 +1513,8 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
                     put("invoice_id", invoiceId)
                     put("product_id", item.productId)
                     put("unit_name", item.unitName)
+                    put("unit_factor", if (item.qty > 0) item.baseQty / item.qty else 1.0)
+                    put("base_qty", item.baseQty)
                     put("qty", item.qty)
                     put("unit_price", item.unitPrice)
                     put("total", lineTotal)
@@ -1466,6 +1544,7 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
                     put("product_id", productId)
                     put("qty_change", change)
                     put("unit_cost", if (type == "PURCHASE") weightedPurchaseCost else first.oldCost)
+                    put("value_delta", if (type == "PURCHASE") purchaseValue else -productBaseQty * first.oldCost)
                     put("source", type)
                     put("source_id", invoiceId)
                     put("created_at", stamp)
@@ -1533,7 +1612,7 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
         db.beginTransaction()
         try {
             val oldInv = db.rawQuery(
-                "SELECT number, type, party_id, total, paid, currency_code, exchange_rate FROM invoices WHERE id=?",
+                "SELECT number, type, party_id, total, paid, currency_code, exchange_rate, created_at FROM invoices WHERE id=?",
                 arrayOf(invoiceId.toString())
             ).use { c ->
                 if (!c.moveToFirst()) error("الفاتورة المطلوب تعديلها غير موجودة")
@@ -1545,6 +1624,21 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
                     val paid = c.getDouble(4)
                     val currencyCode = c.getString(5)
                     val exchangeRate = c.getDouble(6)
+                    val createdAt = c.getString(7)
+                }
+            }
+
+            db.rawQuery(
+                """
+                SELECT fiscal_year
+                FROM annual_closings
+                WHERE date(?) BETWEEN date(period_start) AND date(period_end)
+                LIMIT 1
+                """.trimIndent(),
+                arrayOf(oldInv.createdAt)
+            ).use { c ->
+                check(!c.moveToFirst()) {
+                    "لا يمكن تعديل فاتورة من فترة مالية مقفلة. استخدم إجراء تصحيح محاسبي معتمد."
                 }
             }
 
@@ -1556,11 +1650,7 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
                 db.rawQuery(
                     """
                     SELECT p.name, p.qty,
-                           SUM(ii.qty * COALESCE(
-                               (SELECT pu.factor FROM product_units pu
-                                WHERE pu.product_id=ii.product_id AND pu.unit_name=ii.unit_name LIMIT 1),
-                               1.0
-                           ))
+                           SUM(CASE WHEN ii.base_qty>0 THEN ii.base_qty ELSE ii.qty*COALESCE(ii.unit_factor,1.0) END)
                     FROM invoice_items ii
                     JOIN products p ON p.id=ii.product_id
                     WHERE ii.invoice_id=?
@@ -1585,7 +1675,7 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
             db.rawQuery(
                 """
                 SELECT ii.product_id,
-                       ii.qty * COALESCE((SELECT pu.factor FROM product_units pu WHERE pu.product_id=ii.product_id AND pu.unit_name=ii.unit_name LIMIT 1), 1.0) AS base_qty
+                       CASE WHEN ii.base_qty>0 THEN ii.base_qty ELSE ii.qty*COALESCE(ii.unit_factor,1.0) END AS base_qty
                 FROM invoice_items ii
                 WHERE ii.invoice_id=?
                 """.trimIndent(),
@@ -1704,6 +1794,8 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
                     put("invoice_id", invoiceId)
                     put("product_id", item.productId)
                     put("unit_name", item.unitName)
+                    put("unit_factor", if (item.qty > 0) item.baseQty / item.qty else 1.0)
+                    put("base_qty", item.baseQty)
                     put("qty", item.qty)
                     put("unit_price", item.unitPrice)
                     put("total", item.qty * item.unitPrice)
@@ -1733,6 +1825,7 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
                     put("product_id", productId)
                     put("qty_change", change)
                     put("unit_cost", if (type == "PURCHASE") weightedPurchaseCost else first.oldCost)
+                    put("value_delta", if (type == "PURCHASE") purchaseValue else -productBaseQty * first.oldCost)
                     put("source", type)
                     put("source_id", invoiceId)
                     put("created_at", stamp)

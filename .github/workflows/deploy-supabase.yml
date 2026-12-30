@@ -2,6 +2,12 @@ name: Deploy Baqalati Supabase
 
 on:
   workflow_dispatch:
+    inputs:
+      confirm_deployment:
+        description: Confirm intentional deployment of database migrations and Edge Functions
+        required: true
+        type: boolean
+        default: false
 
 jobs:
   deploy:
@@ -9,6 +15,20 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+
+      - name: Require explicit confirmation and reject draft migrations
+        shell: bash
+        env:
+          CONFIRM_DEPLOYMENT: ${{ inputs.confirm_deployment }}
+        run: |
+          if [[ "$CONFIRM_DEPLOYMENT" != "true" ]]; then
+            echo "::error::Deployment was not explicitly confirmed."
+            exit 1
+          fi
+          if grep -R -n -E 'DO NOT DEPLOY|REVIEW DRAFT' supabase/migrations --include='*.sql'; then
+            echo "::error::A migration is marked as a review draft or blocked from deployment."
+            exit 1
+          fi
 
       - name: Setup Supabase CLI
         uses: supabase/setup-cli@v1
@@ -23,6 +43,13 @@ jobs:
           supabase link \
             --project-ref qssrzsripjfwijbmhldf \
             --password "$DB_PASSWORD"
+
+      - name: Block unfinished review migrations
+        run: |
+          if grep -RniE 'DO NOT DEPLOY|REVIEW DRAFT' supabase/migrations --include='*.sql'; then
+            echo "::error::A review/draft migration is present. Complete its PostgreSQL tests and remove the draft marker before deployment."
+            exit 1
+          fi
 
       - name: Apply database migrations
         env:

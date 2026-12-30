@@ -985,8 +985,10 @@ private fun saveBitmapToGalleryOrCache(context: Context, bitmap: Bitmap, baseFil
         val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
         if (uri != null) {
             runCatching {
-                resolver.openOutputStream(uri)?.use { out ->
-                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                val output = resolver.openOutputStream(uri) ?: error("تعذر فتح ملف صورة الطباعة")
+                output.use { out ->
+                    check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) { "تعذر حفظ صورة الطباعة" }
+                    out.flush()
                 }
                 val doneValues = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
                 resolver.update(uri, doneValues, null, null)
@@ -1000,8 +1002,10 @@ private fun saveBitmapToGalleryOrCache(context: Context, bitmap: Bitmap, baseFil
     val dir = File(context.cacheDir, "prints").apply { mkdirs() }
     val outFile = File(dir, "$safeName.png")
     FileOutputStream(outFile).use { out ->
-        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+        check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) { "تعذر حفظ صورة الطباعة" }
+        out.flush()
     }
+    check(outFile.isFile && outFile.length() > 0L) { "ملف صورة الطباعة فارغ" }
     return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
 }
 
@@ -1602,7 +1606,8 @@ private fun BaqalatiApp(
                                 onBack = {
                                     statementParty = null
                                     screen = "parties"
-                                }
+                                },
+                                refreshKey = refresh
                             )
                         } else {
                             screen = "parties"

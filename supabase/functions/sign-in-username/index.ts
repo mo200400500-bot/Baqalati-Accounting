@@ -1,14 +1,25 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { parseJsonObject, postOnlyResponse, readBoundedBody } from "../_shared/employee_request.mjs";
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS" };
+
 Deno.serve(async (req) => {
-  if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  const methodResponse = postOnlyResponse(req.method, cors);
+  if (methodResponse) return methodResponse;
   try {
     const url = Deno.env.get("SUPABASE_URL")!;
     const anon = Deno.env.get("SUPABASE_ANON_KEY")!;
-    const body = await req.json();
+    const rawBody = await readBoundedBody(req, 8192);
+    if (rawBody === null) {
+      return new Response(JSON.stringify({ error: "INVALID_CREDENTIALS" }), { status: 401, headers: { ...cors, "Content-Type": "application/json" } });
+    }
+    const parsed = parseJsonObject(rawBody);
+    if (!parsed) {
+      return new Response(JSON.stringify({ error: "INVALID_CREDENTIALS" }), { status: 401, headers: { ...cors, "Content-Type": "application/json" } });
+    }
+    const body = parsed as Record<string, unknown>;
     const username = String(body.username ?? "").trim().toLowerCase();
     const password = String(body.password ?? "");
-    if (!/^[a-z0-9_.-]{3,32}$/.test(username) || !password) throw new Error("INVALID_CREDENTIALS");
+    if (!/^[a-z0-9_.-]{3,32}$/.test(username) || !password || password.length > 1024) throw new Error("INVALID_CREDENTIALS");
     const client = createClient(url, anon);
     const { data, error } = await client.auth.signInWithPassword({ email: `${username}@accounts.baqalati.invalid`, password });
     if (error || !data.session) throw new Error("INVALID_CREDENTIALS");

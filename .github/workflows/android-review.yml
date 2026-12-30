@@ -21,6 +21,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test Supabase Edge request handling
+        run: node --experimental-test-isolation=none --test supabase/functions/tests/employee_request.test.mjs
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -28,14 +33,28 @@ jobs:
       - run: chmod +x ./gradlew
       - uses: gradle/actions/setup-gradle@v5
       - name: Build and test Android
+        run: |
+          ./gradlew --no-daemon \
+            :sync-core:test \
+            :app:testDebugUnitTest \
+            :app:compileDebugKotlin
+
+      - name: Check optional Supabase key
+        id: cloud-key
         env:
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
-          if [ -z "$SUPABASE_ANON_KEY" ]; then
-            echo "::error::SUPABASE_ANON_KEY repository secret is required for a cloud-enabled review APK."
-            exit 1
+          if [ -n "$SUPABASE_ANON_KEY" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
           fi
-          ./gradlew --no-daemon :sync-core:test :app:testDebugUnitTest assembleDebug
+
+      - name: Assemble cloud-enabled review APK
+        if: steps.cloud-key.outputs.available == 'true'
+        env:
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: ./gradlew --no-daemon :app:assembleDebug
       - uses: actions/upload-artifact@v6
         if: always()
         with:

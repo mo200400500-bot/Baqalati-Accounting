@@ -64,7 +64,11 @@ object BackupRestore {
             "sync_inbox" to setOf("remote_id", "event_uuid", "payload", "received_at", "applied", "apply_error"),
             "sync_runtime" to setOf("id", "pull_cursor", "last_sync_at", "last_error")
         ),
-        15 to mapOf("organization_profile" to setOf("cloud_linked"))
+        15 to mapOf("organization_profile" to setOf("cloud_linked")),
+        16 to mapOf(
+            "invoice_items" to setOf("unit_factor", "base_qty"),
+            "stock_movements" to setOf("value_delta")
+        )
     )
 
     private val currentSchema = mapOf(
@@ -72,8 +76,8 @@ object BackupRestore {
         "product_units" to setOf("id", "product_id", "unit_name", "factor", "price", "barcode", "sync_uuid"),
         "parties" to setOf("id", "name", "phone", "type", "balance", "sync_uuid"),
         "invoices" to setOf("id", "number", "type", "party_id", "product_id", "qty", "unit_price", "total", "paid", "cost_total", "created_at", "currency_code", "exchange_rate", "sync_uuid"),
-        "invoice_items" to setOf("id", "invoice_id", "product_id", "unit_name", "qty", "unit_price", "total", "cost_total", "sync_uuid"),
-        "stock_movements" to setOf("id", "product_id", "qty_change", "unit_cost", "source", "source_id", "created_at", "sync_uuid"),
+        "invoice_items" to setOf("id", "invoice_id", "product_id", "unit_name", "qty", "unit_price", "total", "cost_total", "unit_factor", "base_qty", "sync_uuid"),
+        "stock_movements" to setOf("id", "product_id", "qty_change", "unit_cost", "source", "source_id", "created_at", "value_delta", "sync_uuid"),
         "cash_entries" to setOf("id", "type", "amount", "note", "source", "source_id", "created_at", "party_id", "party_type", "currency_code", "exchange_rate", "sync_uuid"),
         "journal_entries" to setOf("id", "source", "source_id", "account", "debit", "credit", "created_at", "currency_code", "exchange_rate", "sync_uuid"),
         "journal_vouchers" to setOf("id", "number", "description", "reference", "created_at", "sync_uuid"),
@@ -166,7 +170,7 @@ object BackupRestore {
         check(foreignKeyError == null) { "$stage: علاقة مفتاح خارجي غير سليمة: $foreignKeyError" }
     }
 
-    /** Validates the archive's original schema, migrates a disposable copy, then validates v15. */
+    /** Validates the archive's original schema, migrates a disposable copy, then validates the current schema. */
     internal fun validateAndMigrateDatabaseCopy(context: Context, sourceDb: File): File {
         check(sourceDb.exists() && sourceDb.length() in 1L..MAX_DATABASE_BYTES) { "حجم قاعدة البيانات الاحتياطية غير صالح" }
         val source = SQLiteDatabase.openDatabase(sourceDb.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
@@ -222,7 +226,7 @@ object BackupRestore {
             validateIntegrity(migrated, "بعد الترحيل")
             validateSchema(migrated, currentSchema, "المخطط النهائي")
             validateCurrentConstraints(migrated)
-            migrated.rawQuery("PRAGMA wal_checkpoint(FULL)", null).use { }
+            checkpointWal(migrated, "للنسخة المؤقتة")
         } catch (failure: Throwable) {
             migrationHelper.close()
             context.deleteDatabase(VALIDATION_DATABASE_NAME)
@@ -232,6 +236,18 @@ object BackupRestore {
         File(validationFile.absolutePath + "-wal").delete()
         File(validationFile.absolutePath + "-shm").delete()
         return validationFile
+    }
+
+    private fun checkpointWal(db: SQLiteDatabase, stage: String) {
+        db.rawQuery("PRAGMA wal_checkpoint(FULL)", null).use { cursor ->
+            check(cursor.moveToFirst()) { "تعذر التحقق من WAL $stage" }
+            val busy = cursor.getInt(0)
+            val logFrames = cursor.getInt(1)
+            val checkpointedFrames = cursor.getInt(2)
+            check(busy == 0 && (logFrames < 0 || checkpointedFrames >= logFrames)) {
+                "تعذر إكمال ترحيل سجل WAL $stage؛ أعد المحاولة بعد إغلاق العمليات الأخرى"
+            }
+        }
     }
 
     private fun copyZipEntryBounded(zip: ZipInputStream, target: File, maxBytes: Long) {
@@ -275,7 +291,7 @@ object BackupRestore {
                 else -> Unit
             }
         }
-        database.writableDatabase.rawQuery("PRAGMA wal_checkpoint(FULL)", null).use { }
+        checkpointWal(database.writableDatabase, "قبل التصدير")
         database.close()
         File(liveDb.absolutePath + "-wal").delete()
         File(liveDb.absolutePath + "-shm").delete()

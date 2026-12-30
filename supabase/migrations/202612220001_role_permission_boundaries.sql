@@ -1,3 +1,6 @@
+-- REVIEW DRAFT: DO NOT DEPLOY.
+-- Accountant writes to several derived ledger entities are not yet validated
+-- by role-specific server-side invariants and PostgreSQL integration tests.
 -- Keep per-entity overrides within each role's ceiling. Management roles retain
 -- full access; employee overrides may restrict, but never expand, role access.
 create or replace function public.can_sync_entity(p_table text, p_operation text)
@@ -15,6 +18,14 @@ declare
 begin
   if p_operation not in ('INSERT','UPDATE','DELETE') then return false; end if;
 
+  if p_table not in (
+    'products','product_units','parties','invoices','invoice_items',
+    'stock_movements','cash_entries','journal_entries','journal_vouchers',
+    'expenses','currencies','cash_accounts','party_balances',
+    'annual_closings','annual_opening_balances'
+  ) then return false; end if;
+
+
   select role, permissions
     into v_role, v_permissions
   from public.organization_members
@@ -23,7 +34,11 @@ begin
     and active;
 
   if v_role is null then return false; end if;
+
+  -- OWNER and MANAGER retain full operations on supported entities only.
   if v_role in ('OWNER','MANAGER') then return true; end if;
+
+
   if p_operation = 'DELETE' then return false; end if;
 
   v_allowed := case v_role
@@ -480,7 +495,7 @@ begin
     and active;
 
   if v_role is null then raise exception 'ACTIVE_MEMBERSHIP_REQUIRED'; end if;
-  if v_role in ('OWNER','MANAGER') then return new; end if;
+
   v_operation := case
     when new.deleted then 'DELETE'
     when new.version = 1 then 'INSERT'
@@ -492,6 +507,8 @@ begin
   ) then
     raise exception 'ENTITY_PERMISSION_DENIED';
   end if;
+  -- Management roles bypass employee-specific validation only after entity bounds.
+  if v_role in ('OWNER','MANAGER') then return new; end if;
   if v_role in ('ACCOUNTANT','CASHIER') and new.entity_table = 'cash_entries' then
     if not public.is_valid_sync_cash_entry(
       new.organization_id, v_role, new.entity_uuid, new.payload

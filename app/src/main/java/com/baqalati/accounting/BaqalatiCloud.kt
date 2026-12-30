@@ -56,9 +56,14 @@ internal object BaqalatiCloud {
         )
         val userId = response.optJSONObject("user")?.optString("id")
             ?.takeIf { it.isNotBlank() } ?: current.userId
+        val refreshedToken = response.optString("refresh_token").takeIf { it.isNotBlank() }
+            ?: run {
+                clearSession(context)
+                error("انتهت الجلسة السحابية؛ أعد تسجيل الدخول")
+            }
         val renewed = Session(
             response.getString("access_token"),
-            response.optString("refresh_token").ifBlank { current.refreshToken },
+            refreshedToken,
             userId,
             current.username
         )
@@ -111,7 +116,7 @@ internal object BaqalatiCloud {
             conn.connectTimeout = 15000; conn.readTimeout = 15000
             val code = conn.responseCode
             val text = (if (code in 200..299) conn.inputStream else conn.errorStream).bufferedReader().use { it.readText() }
-            if (code !in 200..299) error("تعذر قراءة عضوية المنشأة ($code): $text")
+            if (code !in 200..299) error("تعذر قراءة عضوية المنشأة (رمز $code)")
             val arr = JSONArray(text)
             if (arr.length() == 0) return null
             require(arr.length() == 1) { "الحساب مرتبط بأكثر من عضوية نشطة؛ أوقف المزامنة وراجع بيانات العضوية" }
@@ -196,7 +201,7 @@ internal object BaqalatiCloud {
             conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             val code = conn.responseCode
             val text = (if (code in 200..299) conn.inputStream else conn.errorStream).bufferedReader().use { it.readText() }
-            if (code !in 200..299) error("استجابة الخادم ($code): $text")
+            if (code !in 200..299) error("تعذر إكمال طلب الخادم (رمز $code)")
             if (text.isBlank()) return JSONObject()
             return runCatching { JSONObject(text) }.getOrElse {
                 if (expectScalar) JSONObject().put("value", text.trim().trim('"')) else JSONObject().put("raw", text)

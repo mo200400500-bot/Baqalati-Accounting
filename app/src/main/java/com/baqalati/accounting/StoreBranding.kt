@@ -125,7 +125,7 @@ object StoreBranding {
                 val scaled = if (scale < 1f) Bitmap.createScaledBitmap(original, w, h, true) else original
                 val outFile = File(context.filesDir, LOGO_FILE_NAME)
                 FileOutputStream(outFile).use { fos ->
-                    scaled.compress(Bitmap.CompressFormat.PNG, 92, fos)
+                    check(scaled.compress(Bitmap.CompressFormat.PNG, 92, fos)) { "تعذر حفظ الشعار" }
                 }
                 prefs.edit().putBoolean("use_custom_logo", true).apply()
                 true
@@ -156,7 +156,7 @@ object StoreBranding {
                 val width = (original.width * scale).toInt().coerceAtLeast(1)
                 val height = (original.height * scale).toInt().coerceAtLeast(1)
                 val scaled = if (scale < 1f) Bitmap.createScaledBitmap(original, width, height, true) else original
-                FileOutputStream(File(context.filesDir, BACKGROUND_FILE_NAME)).use { out -> scaled.compress(Bitmap.CompressFormat.JPEG, 86, out) }
+                FileOutputStream(File(context.filesDir, BACKGROUND_FILE_NAME)).use { out -> check(scaled.compress(Bitmap.CompressFormat.JPEG, 86, out)) { "تعذر حفظ خلفية المتجر" } }
                 prefs.edit().putBoolean("use_custom_background", true).apply()
                 true
             } ?: false
@@ -173,7 +173,7 @@ object StoreBranding {
         val customBmp = loadCustomLogoBitmap(context, prefs)
         if (customBmp != null) {
             val baos = ByteArrayOutputStream()
-            customBmp.compress(Bitmap.CompressFormat.PNG, 90, baos)
+            check(customBmp.compress(Bitmap.CompressFormat.PNG, 90, baos)) { "تعذر تجهيز الشعار" }
             val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
             return "<div class='brand' style='text-align:center;margin-bottom:6px'>" +
                 "<img src='data:image/png;base64,$b64' alt='${escapeHtml(storeName)}' style='max-width:74px;max-height:74px;border-radius:12px;object-fit:contain'/>" +

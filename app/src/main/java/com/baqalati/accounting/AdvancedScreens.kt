@@ -251,26 +251,17 @@ fun ReportsScreen(db: BaqalatiDatabase, revision: Int) {
     var invoiceSearch by remember { mutableStateOf("") }
 
     val report = remember(revision, fromDate, toDate) { db.report(fromDate, toDate) }
-    val allInvoices = remember(revision) { db.invoices(allRecords = true) }
-    val filteredInvoices = allInvoices.filter {
-        (fromDate.isBlank() || it.date.take(10) >= fromDate) &&
-        (toDate.isBlank() || it.date.take(10) <= toDate) &&
-        (invoiceSearch.isBlank() || it.number.contains(invoiceSearch.trim(), true) || it.party.contains(invoiceSearch.trim(), true) || it.product.contains(invoiceSearch.trim(), true))
+    val filteredInvoices = remember(revision, fromDate, toDate, invoiceSearch) {
+        db.invoices(allRecords = true, fromDate = fromDate, toDate = toDate, search = invoiceSearch)
     }
     val salesInvoices = filteredInvoices.filter { it.type == "SALE" }
     val purchaseInvoices = filteredInvoices.filter { it.type == "PURCHASE" }
 
-    val cashEntries = remember(revision) { db.cashEntries(allRecords = true) }.filter {
-        (fromDate.isBlank() || it.date.take(10) >= fromDate) &&
-        (toDate.isBlank() || it.date.take(10) <= toDate)
+    val cashEntries = remember(revision, fromDate, toDate) {
+        db.cashEntries(allRecords = true, fromDate = fromDate, toDate = toDate)
     }
-    val expensesList = remember(revision) { db.expenses(allRecords = true) }.filter {
-        (fromDate.isBlank() || it.date.take(10) >= fromDate) &&
-        (toDate.isBlank() || it.date.take(10) <= toDate) &&
-        (expenseFilter.isBlank() ||
-            it.category.contains(expenseFilter.trim(), ignoreCase = true) ||
-            it.title.contains(expenseFilter.trim(), ignoreCase = true) ||
-            it.partyName.contains(expenseFilter.trim(), ignoreCase = true))
+    val expensesList = remember(revision, fromDate, toDate, expenseFilter) {
+        db.expenses(allRecords = true, fromDate = fromDate, toDate = toDate, search = expenseFilter)
     }
 
     val customers = remember(revision) { db.parties("CUSTOMER") }

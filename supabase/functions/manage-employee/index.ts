@@ -1,4 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { parseJsonObject, readBoundedBody } from "../_shared/employee_request.mjs";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -42,19 +43,16 @@ Deno.serve(async (req) => {
       return json({ error: "FORBIDDEN" }, 403);
     }
 
-    const rawBody = await req.text();
-    if (new TextEncoder().encode(rawBody).length > 8192) {
-      return json({ error: "REQUEST_TOO_LARGE" }, 413);
-    }
-    let body: Record<string, unknown>;
+    let rawBody: string | null;
     try {
-      body = JSON.parse(rawBody);
+      rawBody = await readBoundedBody(req, 8192);
     } catch {
-      return json({ error: "INVALID_JSON" }, 400);
+      return json({ error: "INVALID_JSON_ENCODING" }, 400);
     }
-    if (!body || typeof body !== "object" || Array.isArray(body)) {
-      return json({ error: "INVALID_REQUEST_BODY" }, 400);
-    }
+    if (rawBody === null) return json({ error: "REQUEST_TOO_LARGE" }, 413);
+    const parsed = parseJsonObject(rawBody);
+    if (!parsed) return json({ error: "INVALID_REQUEST_BODY" }, 400);
+    const body = parsed as Record<string, unknown>;
     const action = String(body.action ?? "").toUpperCase();
 
     if (action === "LIST") {
@@ -94,9 +92,9 @@ Deno.serve(async (req) => {
         p_permissions: permissions,
       });
       if (error) {
-        const message = String(error.message ?? "PERMISSIONS_UPDATE_FAILED");
-        const status = /OWNER_PERMISSION_REQUIRED|FORBIDDEN|OWNER_CANNOT_BE_MANAGED/.test(message) ? 403 : 400;
-        return json({ error: message }, status);
+        const message = String(error.message ?? "");
+        const forbidden = /OWNER_PERMISSION_REQUIRED|FORBIDDEN|OWNER_CANNOT_BE_MANAGED/.test(message);
+        return json({ error: forbidden ? "FORBIDDEN" : "PERMISSIONS_UPDATE_FAILED" }, forbidden ? 403 : 400);
       }
       return json({ member: data });
     }
@@ -108,12 +106,12 @@ Deno.serve(async (req) => {
       p_role: role,
     });
     if (error) {
-      const message = String(error.message ?? "MEMBER_UPDATE_FAILED");
-      const status = /PERMISSION|FORBIDDEN|ROLE_NOT_ALLOWED|OWNER_CANNOT|MANAGER_CANNOT/.test(message) ? 403 : 400;
-      return json({ error: message }, status);
+      const message = String(error.message ?? "");
+      const forbidden = /PERMISSION|FORBIDDEN|ROLE_NOT_ALLOWED|OWNER_CANNOT|MANAGER_CANNOT/.test(message);
+      return json({ error: forbidden ? "FORBIDDEN" : "MEMBER_UPDATE_FAILED" }, forbidden ? 403 : 400);
     }
     return json({ member: data });
-  } catch (error) {
-    return json({ error: String(error instanceof Error ? error.message : error) }, 400);
+  } catch {
+    return json({ error: "EMPLOYEE_MANAGEMENT_FAILED" }, 500);
   }
 });

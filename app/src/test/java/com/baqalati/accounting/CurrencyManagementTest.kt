@@ -82,6 +82,37 @@ class CurrencyManagementTest {
         assertEquals(report.journalDebits, report.journalCredits, 0.0001)
     }
 
+    @Test fun foreignCurrencyPurchaseUpdatesWeightedCostAndLaterSaleUsesThatBaseCost() {
+        helper.addCurrency("EUR", "يورو", 600.0)
+        helper.addProduct("صنف تكلفة موزونة", "EUR-WEIGHTED", "حبة", 100.0, 250.0, 4.0, 0.0)
+        val productId = helper.readableDatabase.rawQuery(
+            "SELECT id FROM products WHERE sku='EUR-WEIGHTED'", null
+        ).use { cursor -> cursor.moveToFirst(); cursor.getLong(0) }
+
+        helper.createMultiItemInvoice(
+            type = "PURCHASE", partyId = null,
+            lines = listOf(InvoiceDraftLine(productId, "صنف تكلفة موزونة", "حبة", 2.0, 0.5, 1.0)),
+            paid = 1.0, currencyCode = "EUR", exchangeRate = 600.0
+        )
+        assertEquals(6.0, helper.products().single().qty, 0.0001)
+        assertEquals(1000.0 / 6.0, helper.products().single().cost, 0.0001)
+
+        helper.createMultiItemInvoice(
+            type = "SALE", partyId = null,
+            lines = listOf(InvoiceDraftLine(productId, "صنف تكلفة موزونة", "حبة", 1.0, 0.3, 1.0)),
+            paid = 0.3, currencyCode = "EUR", exchangeRate = 600.0
+        )
+
+        val cogs = helper.readableDatabase.rawQuery(
+            "SELECT debit FROM journal_entries WHERE account='COST_OF_GOODS_SOLD'", null
+        ).use { cursor -> cursor.moveToFirst(); cursor.getDouble(0) }
+        val report = helper.report("0001-01-01", "9999-12-31")
+        assertEquals(1000.0 / 6.0, cogs, 0.0001)
+        assertEquals(1000.0 / 6.0, report.costOfSales, 0.0001)
+        assertEquals(report.journalDebits, report.journalCredits, 0.0001)
+        assertEquals(5.0, helper.products().single().qty, 0.0001)
+    }
+
     @Test fun invoiceUnitFactorMustMatchTheProductUnitCatalog() {
         helper.addProduct(
             "صنف بوحدات", "UNIT-FACTOR", "حبة", 10.0, 20.0, 24.0, 0.0,

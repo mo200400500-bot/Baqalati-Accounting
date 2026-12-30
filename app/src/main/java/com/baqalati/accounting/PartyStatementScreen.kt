@@ -45,7 +45,8 @@ fun PartyStatementScreen(
     db: BaqalatiDatabase,
     party: Party,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    refreshKey: Int = 0
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("baqalati_settings", Context.MODE_PRIVATE) }
@@ -70,14 +71,14 @@ fun PartyStatementScreen(
     var fromDate by remember(party.id) { mutableStateOf(defaultPeriod.first) }
     var toDate by remember(party.id) { mutableStateOf(defaultPeriod.second) }
 
-    val storeProfile = remember(party.id) { StoreBranding.loadStoreProfile(context) }
+    val storeProfile = remember(party.id, refreshKey) { StoreBranding.loadStoreProfile(context) }
     val storeName = storeProfile.storeName.ifBlank { "بقالتي" }
-    val customBitmap = remember(party.id) { StoreBranding.loadCustomLogoBitmap(context, prefs) }
+    val customBitmap = remember(party.id, refreshKey) { StoreBranding.loadCustomLogoBitmap(context, prefs) }
     val showFallbackLogo = StoreBranding.useDefaultLogoFallback(prefs)
 
-    val allEntries = remember(party.id) { db.partyStatement(party.id) }
-    val currencyBalances = remember(party.id) { db.partyCurrencyBalances(party.id) }
-    val statementCurrencies = remember(party.id) { db.currencies(includeInactive = true) }
+    val allEntries = remember(party.id, refreshKey) { db.partyStatement(party.id) }
+    val currencyBalances = remember(party.id, refreshKey) { db.partyCurrencyBalances(party.id) }
+    val statementCurrencies = remember(party.id, refreshKey) { db.currencies(includeInactive = true) }
     val previousBalance = allEntries
         .filter { fromDate.isNotBlank() && it.date.take(10) < fromDate }
         .sumOf { it.increase - it.decrease }
@@ -665,9 +666,10 @@ private fun sendStatementImageViaWhatsApp(
         val dir = File(context.cacheDir, "statements").apply { mkdirs() }
         val file = File(dir, "statement_${party.id}.png")
         FileOutputStream(file).use { out ->
-            bmp.compress(Bitmap.CompressFormat.PNG, 96, out)
+            check(bmp.compress(Bitmap.CompressFormat.PNG, 96, out)) { "تعذر إنشاء صورة الملف" }
             out.flush()
         }
+        check(file.isFile && file.length() > 0L) { "ملف الصورة فارغ" }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "image/png"
