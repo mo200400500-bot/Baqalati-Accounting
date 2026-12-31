@@ -177,7 +177,7 @@ begin
     if v_parent_party_ref is null then
       if p_payload ->> 'party_id' is not null or v_party_type is not null then return false; end if;
     else
-      if v_party_type is distinct from case v_source when 'SALE' then 'CUSTOMER' else 'SUPPLIER' end
+      if v_party_type is distinct from (case v_source when 'SALE' then 'CUSTOMER' else 'SUPPLIER' end)
          or not exists (
            select 1 from public.sync_entities
            where organization_id = p_organization_id
