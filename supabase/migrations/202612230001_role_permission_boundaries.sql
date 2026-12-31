@@ -172,13 +172,13 @@ begin
         return false;
       end if;
     elsif upper(coalesce(p_payload ->> 'party_type','')) <>
-          case v_source when 'SALE' then 'CUSTOMER' else 'SUPPLIER' end
+          (case v_source when 'SALE' then 'CUSTOMER' else 'SUPPLIER' end)
        or not exists (
          select 1 from public.sync_entities p
          where p.organization_id=p_org and p.entity_table='parties'
            and p.entity_uuid=v_party_uuid and not p.deleted
            and upper(coalesce(p.payload ->> 'type','')) =
-               case v_source when 'SALE' then 'CUSTOMER' else 'SUPPLIER' end
+               (case v_source when 'SALE' then 'CUSTOMER' else 'SUPPLIER' end)
        ) then
       return false;
     end if;
