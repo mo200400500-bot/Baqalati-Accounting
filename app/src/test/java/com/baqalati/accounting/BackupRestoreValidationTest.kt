@@ -120,7 +120,7 @@ class BackupRestoreValidationTest {
                 assertEquals(0, migratedDb.rawQuery("PRAGMA foreign_key_check", null).use { it.count })
             } finally { migratedDb.close() }
             val sourceDb = SQLiteDatabase.openDatabase(archiveDatabase.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
-            try { assertEquals(BAQALATI_DATABASE_VERSION - 1, sourceDb.version) } finally { sourceDb.close() }
+            try { assertEquals(BAQALATI_DATABASE_VERSION - 2, sourceDb.version) } finally { sourceDb.close() }
         } finally {
             migrated.delete()
             context.deleteDatabase("baqalati-restore-validation.db")
