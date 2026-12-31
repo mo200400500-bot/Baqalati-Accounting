@@ -108,7 +108,7 @@ class BackupRestoreValidationTest {
             legacyDb.execSQL("INSERT INTO organization_profile_v14(id,organization_uuid,name,created_at) SELECT id,organization_uuid,name,created_at FROM organization_profile")
             legacyDb.execSQL("DROP TABLE organization_profile")
             legacyDb.execSQL("ALTER TABLE organization_profile_v14 RENAME TO organization_profile")
-            legacyDb.version = BAQALATI_DATABASE_VERSION - 1
+            legacyDb.version = BAQALATI_DATABASE_VERSION - 2
         } finally { legacyDb.close() }
 
         val migrated = BackupRestore.validateAndMigrateDatabaseCopy(context, archiveDatabase)
@@ -132,7 +132,7 @@ class BackupRestoreValidationTest {
         val legacyDb = SQLiteDatabase.openDatabase(archiveDatabase.absolutePath, null, SQLiteDatabase.OPEN_READWRITE)
         try {
             legacyDb.execSQL("DROP INDEX idx_invoice_date")
-            legacyDb.version = BAQALATI_DATABASE_VERSION - 1
+            legacyDb.version = BAQALATI_DATABASE_VERSION - 2
         } finally { legacyDb.close() }
         val archive = zipDatabase(archiveDatabase, "legacy-v14-missing-index.zip")
 

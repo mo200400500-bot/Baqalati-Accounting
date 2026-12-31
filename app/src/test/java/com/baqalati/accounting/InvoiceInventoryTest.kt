@@ -107,7 +107,7 @@ class InvoiceInventoryTest {
     }
 
     @Test fun closedFiscalPeriodInvoiceCannotBeEdited() {
-        helper.addProduct("صنف", "CLOSED-PERIOD", "حبة", 5.0, 10.0, 0.0, 0.0)
+        helper.addProduct("صنف", "CLOSED-PERIOD", "حبة", 5.0, 10.0, 5.0, 0.0)
 
         val productId = helper.readableDatabase.rawQuery(
             "SELECT id FROM products WHERE sku='CLOSED-PERIOD'", null
