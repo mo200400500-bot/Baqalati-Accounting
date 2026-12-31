@@ -311,7 +311,7 @@ begin
 
     if v_event.operation <> 'DELETE' then
       if v_event.entity_table = 'invoices'
-         and v_event.payload ->> 'type' = case p_party_type when 'CUSTOMER' then 'SALE' else 'PURCHASE' end
+         and v_event.payload ->> 'type' = (case p_party_type when 'CUSTOMER' then 'SALE' else 'PURCHASE' end)
          and v_event.payload #>> '{_sync_refs,party_id}' = p_party_ref
          and (p_currency is null or v_event.payload ->> 'currency_code' = p_currency)
          and jsonb_typeof(v_event.payload -> 'total') = 'number'
@@ -322,7 +322,7 @@ begin
         end if;
       elsif v_event.entity_table = 'cash_entries'
          and v_event.payload ->> 'source' = 'SETTLEMENT'
-         and v_event.payload ->> 'type' = case p_party_type when 'CUSTOMER' then 'IN' else 'OUT' end
+         and v_event.payload ->> 'type' = (case p_party_type when 'CUSTOMER' then 'IN' else 'OUT' end)
          and v_event.payload ->> 'party_type' = p_party_type
          and v_event.payload #>> '{_sync_refs,party_id}' = p_party_ref
          and (p_currency is null or v_event.payload ->> 'currency_code' = p_currency)
@@ -336,7 +336,7 @@ begin
 
     if v_previous is not null and v_previous_operation <> 'DELETE' then
       if v_event.entity_table = 'invoices'
-         and v_previous ->> 'type' = case p_party_type when 'CUSTOMER' then 'SALE' else 'PURCHASE' end
+         and v_previous ->> 'type' = (case p_party_type when 'CUSTOMER' then 'SALE' else 'PURCHASE' end)
          and v_previous #>> '{_sync_refs,party_id}' = p_party_ref
          and (p_currency is null or v_previous ->> 'currency_code' = p_currency)
          and jsonb_typeof(v_previous -> 'total') = 'number'
@@ -347,7 +347,7 @@ begin
         end if;
       elsif v_event.entity_table = 'cash_entries'
          and v_previous ->> 'source' = 'SETTLEMENT'
-         and v_previous ->> 'type' = case p_party_type when 'CUSTOMER' then 'IN' else 'OUT' end
+         and v_previous ->> 'type' = (case p_party_type when 'CUSTOMER' then 'IN' else 'OUT' end)
          and v_previous ->> 'party_type' = p_party_type
          and v_previous #>> '{_sync_refs,party_id}' = p_party_ref
          and (p_currency is null or v_previous ->> 'currency_code' = p_currency)
