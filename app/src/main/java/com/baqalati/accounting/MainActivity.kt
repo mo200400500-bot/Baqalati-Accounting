@@ -2876,6 +2876,7 @@ private fun PartiesScreen(
     var phone by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
     var selectedPartyForStatement by remember { mutableStateOf<Party?>(null) }
+    var partySearchQuery by remember { mutableStateOf("") }
     var printableStatement by remember { mutableStateOf<Pair<Party, List<PartyStatementEntry>>?>(null) }
 
     var settlePartyTarget by remember { mutableStateOf<Party?>(null) }
@@ -2884,6 +2885,12 @@ private fun PartiesScreen(
     var settleRate by remember { mutableStateOf("1") }
 
     val activeList = if (partyType == "CUSTOMER") customers else suppliers
+    val filteredParties = remember(activeList, partySearchQuery) {
+        val query = partySearchQuery.trim().lowercase()
+        if (query.isBlank()) activeList else activeList.filter {
+            it.name.lowercase().contains(query) || it.phone.lowercase().contains(query) || it.id.toString().contains(query)
+        }
+    }
 
     printableStatement?.let { (party, entries) ->
         val finalBal = entries.lastOrNull()?.balance ?: party.balance
@@ -3011,6 +3018,17 @@ private fun PartiesScreen(
         }
 
         item {
+            OutlinedTextField(
+                value = partySearchQuery,
+                onValueChange = { partySearchQuery = it },
+                label = { Text(if (partyType == "CUSTOMER") "بحث عن عميل بالاسم أو الهاتف" else "بحث عن مورد بالاسم أو الهاتف") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        item {
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = SurfacePure,
@@ -3125,7 +3143,7 @@ private fun PartiesScreen(
             }
         }
 
-        items(activeList, key = { it.id }) { party ->
+        items(filteredParties, key = { it.id }) { party ->
             val currencyBals = remember(party.id, refreshKey) { db.partyCurrencyBalances(party.id) }
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -3208,6 +3226,7 @@ private fun InvoiceScreen(
     var cashierMode by remember(isSale) { mutableStateOf(isSale) }
     var selectedCategory by remember { mutableStateOf("الكل") }
     var posSearchQuery by remember { mutableStateOf("") }
+    var partySearchQuery by remember { mutableStateOf("") }
     var missingProductQuery by remember { mutableStateOf("") }
 
     var selectedParty by remember(isSale) { mutableStateOf<Party?>(null) }
@@ -3221,8 +3240,16 @@ private fun InvoiceScreen(
     var invoiceCurrency by remember { mutableStateOf("YER") }
     var invoiceRateText by remember { mutableStateOf("1") }
     var draftLines by remember { mutableStateOf(listOf<InvoiceDraftLine>()) }
+    var quantityInputs by remember { mutableStateOf(mapOf<String, String>()) }
     var error by remember { mutableStateOf("") }
     var lastSavedReceipt by remember { mutableStateOf<Triple<String, String, List<InvoiceDraftLine>>?>(null) }
+
+    val filteredInvoiceParties = remember(parties, partySearchQuery) {
+        val query = partySearchQuery.trim().lowercase()
+        if (query.isBlank()) parties else parties.filter {
+            it.name.lowercase().contains(query) || it.phone.lowercase().contains(query) || it.id.toString().contains(query)
+        }
+    }
 
     val filteredPosProducts = remember(products, selectedCategory, posSearchQuery) {
         val q = posSearchQuery.trim().lowercase()
@@ -3468,6 +3495,14 @@ private fun InvoiceScreen(
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold
                     )
+                    OutlinedTextField(
+                        value = partySearchQuery,
+                        onValueChange = { partySearchQuery = it },
+                        label = { Text("بحث عن ${if (isSale) "عميل" else "مورد"}") },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -3481,7 +3516,7 @@ private fun InvoiceScreen(
                                 label = { Text("نقدي / عام") }
                             )
                         }
-                        parties.forEach { party ->
+                        filteredInvoiceParties.forEach { party ->
                             FilterChip(
                                 selected = selectedParty?.id == party.id,
                                 onClick = { selectedParty = party },
@@ -3590,8 +3625,8 @@ private fun InvoiceScreen(
                                                         style = MaterialTheme.typography.bodyMedium,
                                                         fontWeight = FontWeight.Bold,
                                                         color = InkDark,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Clip
                                                     )
                                                     Text(
                                                         text = "${money(displayPrice)} $invoiceCurrency • ${qtyText(prod.qty)} ${prod.unit}",
@@ -3742,6 +3777,7 @@ private fun InvoiceScreen(
                         Text("اضغط على أي صنف لإضافته مباشرة إلى السلة.", style = MaterialTheme.typography.bodySmall, color = InkMuted)
                     } else {
                         draftLines.forEachIndexed { idx, line ->
+                            val quantityKey = "${line.productId}:${line.unit}"
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -3753,8 +3789,24 @@ private fun InvoiceScreen(
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Bold
                                     )
+                                    OutlinedTextField(
+                                        value = quantityInputs[quantityKey] ?: qtyText(line.qty),
+                                        onValueChange = { raw ->
+                                            quantityInputs = quantityInputs + (quantityKey to raw)
+                                            val parsed = raw.toDoubleOrNull()
+                                            if (parsed != null && parsed.isFinite() && parsed > 0.0) {
+                                                draftLines = draftLines.mapIndexed { i, current ->
+                                                    if (i == idx) current.copy(qty = parsed) else current
+                                                }
+                                                quantityInputs = quantityInputs - quantityKey
+                                            }
+                                        },
+                                        label = { Text("الكمية") },
+                                        singleLine = true,
+                                        modifier = Modifier.width(112.dp)
+                                    )
                                     Text(
-                                        text = "${qtyText(line.qty)} × ${money(line.unitPrice)} = ${money(line.qty * line.unitPrice)} $invoiceCurrency",
+                                        text = "${money(line.unitPrice)} للوحدة = ${money(line.qty * line.unitPrice)} $invoiceCurrency",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = InkMuted
                                     )
@@ -3768,6 +3820,7 @@ private fun InvoiceScreen(
                                             draftLines = draftLines.mapIndexed { i, l ->
                                                 if (i == idx) l.copy(qty = l.qty + 1.0) else l
                                             }
+                                            quantityInputs = quantityInputs - quantityKey
                                         },
                                         modifier = Modifier.size(30.dp)
                                     ) {
@@ -3780,13 +3833,17 @@ private fun InvoiceScreen(
                                                 else if (l.qty - 1.0 <= 0.0001) null
                                                 else l.copy(qty = l.qty - 1.0)
                                             }
+                                            quantityInputs = quantityInputs - quantityKey
                                         },
                                         modifier = Modifier.size(30.dp)
                                     ) {
                                         Icon(Icons.Default.Remove, contentDescription = "إنقاص الكمية", tint = AmberAccent)
                                     }
                                     IconButton(
-                                        onClick = { draftLines = draftLines.filterIndexed { i, _ -> i != idx } },
+                                        onClick = {
+                                            draftLines = draftLines.filterIndexed { i, _ -> i != idx }
+                                            quantityInputs = quantityInputs - quantityKey
+                                        },
                                         modifier = Modifier.size(30.dp)
                                     ) {
                                         Icon(Icons.Default.Delete, contentDescription = "حذف السطر", tint = DangerRed)
@@ -3843,6 +3900,13 @@ private fun InvoiceScreen(
 
                     Button(
                         onClick = {
+                            if (quantityInputs.values.any { raw ->
+                                    val parsed = raw.toDoubleOrNull()
+                                    parsed == null || !parsed.isFinite() || parsed <= 0.0
+                                }) {
+                                error = "أكمل إدخال الكميات بقيم رقمية أكبر من صفر، أو صحح القيم غير المكتملة"
+                                return@Button
+                            }
                             val rate = invoiceRateText.toDoubleOrNull()
                             if (rate == null || rate <= 0.0) {
                                 error = "أدخل سعر صرف صحيح أكبر من صفر"
@@ -4011,7 +4075,8 @@ private fun CashScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("أرصدة الصندوق حسب العملة", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = AmberAccent)
+                    Text("الصندوق الرئيسي — الأرصدة حسب العملة", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = AmberAccent)
+                    Text("تُحدّث الأرصدة تلقائياً من سندات القبض والصرف والعمليات المسجلة.", style = MaterialTheme.typography.bodySmall, color = InkMuted)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
                         currencyOptions.forEach { currency ->
                             val code = currency.code
