@@ -130,7 +130,7 @@ select is(jsonb_array_length((public.push_sync_events(jsonb_build_array(jsonb_bu
   'event_uuid','40000000-0000-4000-8000-000000000003','entity_table','products',
   'entity_uuid','20000000-0000-4000-8000-000000000071','operation','UPDATE','base_version',0,
   'device_uuid','30000000-0000-4000-8000-000000000001','payload','{"name":"stale"}'::jsonb
-)))->'conflicts'),1,'stale concurrent base version becomes a conflict');
+)))->'conflicts')),1,'stale concurrent base version becomes a conflict');
 
 select ok(position('cash-party:' in pg_get_functiondef('public.push_sync_events(jsonb)'::regprocedure)) > 0,'settlements serialize by party before balance validation');
 
