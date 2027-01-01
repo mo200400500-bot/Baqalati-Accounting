@@ -1797,7 +1797,17 @@ private fun BaqalatiApp(
                         }
                     )
 
-                    "ledger" -> LedgerScreen(db = db, refreshKey = refresh)
+                    "ledger" -> LedgerScreen(
+                        db = db,
+                        refreshKey = refresh,
+                        onChanged = { msg ->
+                            refresh++
+                            if (msg.isNotBlank()) {
+                                globalBannerMessage = msg
+                                NotificationsHelper.notifyOperation(context, "قيد محاسبي", msg)
+                            }
+                        }
+                    )
 
                     "reports" -> ReportsScreen(
                         db = db,
@@ -4020,14 +4030,23 @@ private fun CashScreen(
     var rateText by remember { mutableStateOf("1") }
     var selectedParty by remember { mutableStateOf<Party?>(null) }
     var error by remember { mutableStateOf("") }
+    var openingCashAmountText by remember { mutableStateOf("") }
+    var openingCashCurrencyCode by remember { mutableStateOf("YER") }
+    var openingCashRateText by remember { mutableStateOf("1") }
+    var openingCashError by remember { mutableStateOf("") }
     var printableCash by remember { mutableStateOf<CashEntry?>(null) }
 
     val cashBalances = remember(refreshKey) { db.cashBalancesByCurrency() }
+    val openingCashCurrencies = remember(refreshKey) { db.openingCashCurrencies() }
     val entries = remember(refreshKey) { db.cashEntries() }
     val eligibleParties = if (entryType == "IN") customers else suppliers
 
     LaunchedEffect(currencyCode) {
         rateText = qtyText(runCatching { db.currencyRate(currencyCode) }.getOrDefault(1.0))
+    }
+
+    LaunchedEffect(openingCashCurrencyCode) {
+        openingCashRateText = qtyText(runCatching { db.currencyRate(openingCashCurrencyCode) }.getOrDefault(1.0))
     }
 
     LaunchedEffect(entryType) {
@@ -4093,6 +4112,75 @@ private fun CashScreen(
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        item {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = SurfacePure,
+                border = BorderStroke(1.dp, AmberAccent.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("تهيئة الرصيد الافتتاحي للصندوق", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = AmberAccent)
+                    Text("للمالك والمدير فقط. تُسجّل مرة واحدة لكل عملة قبل أول حركة نقدية، ويُنشأ مقابلها قيد افتتاحي متوازن.", style = MaterialTheme.typography.bodySmall, color = InkMuted)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        currencyOptions.forEach { currency ->
+                            FilterChip(
+                                selected = openingCashCurrencyCode == currency.code,
+                                onClick = { openingCashCurrencyCode = currency.code },
+                                label = { Text(currency.code) }
+                            )
+                        }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = openingCashAmountText,
+                            onValueChange = { openingCashAmountText = it },
+                            label = { Text("الرصيد ($openingCashCurrencyCode)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = openingCashRateText,
+                            onValueChange = { openingCashRateText = it },
+                            label = { Text("سعر الصرف") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (openingCashCurrencyCode in openingCashCurrencies) {
+                        Text("تم تسجيل الرصيد الافتتاحي لهذه العملة بالفعل.", color = EmeraldPrimary, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                    }
+                    if (openingCashError.isNotBlank()) {
+                        Text(openingCashError, color = DangerRed, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                    }
+                    Button(
+                        enabled = openingCashCurrencyCode !in openingCashCurrencies,
+                        onClick = {
+                            val openingAmount = openingCashAmountText.toDoubleOrNull()
+                            val openingRate = openingCashRateText.toDoubleOrNull()
+                            if (openingAmount == null || !openingAmount.isFinite() || openingAmount <= 0.0 ||
+                                openingRate == null || !openingRate.isFinite() || openingRate <= 0.0) {
+                                openingCashError = "أدخل رصيداً وسعر صرف صحيحين أكبر من صفر"
+                                return@Button
+                            }
+                            runCatching {
+                                db.createOpeningCashBalance(openingAmount, openingCashCurrencyCode, openingRate)
+                            }.onSuccess {
+                                openingCashAmountText = ""
+                                openingCashError = ""
+                                onChanged("تم تسجيل الرصيد الافتتاحي للصندوق بعملة $openingCashCurrencyCode")
+                            }.onFailure {
+                                openingCashError = it.message ?: "تعذر تسجيل الرصيد الافتتاحي للصندوق"
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("حفظ الرصيد الافتتاحي")
                     }
                 }
             }
@@ -4443,12 +4531,26 @@ private fun ExpensesScreen(
     }
 }
 
+private data class OpeningJournalLineDraft(
+    val account: String = "",
+    val debit: String = "",
+    val credit: String = ""
+)
+
 @Composable
 private fun LedgerScreen(
     db: BaqalatiDatabase,
-    refreshKey: Int
+    refreshKey: Int,
+    onChanged: (String) -> Unit
 ) {
     var tab by remember { mutableStateOf("journal") }
+    var openingYearText by remember { mutableStateOf(SimpleDateFormat("yyyy", Locale.US).format(Date())) }
+    var openingDateText by remember { mutableStateOf(SimpleDateFormat("yyyy", Locale.US).format(Date()) + "-01-01") }
+    var openingDescription by remember { mutableStateOf("الأرصدة الافتتاحية") }
+    var openingLines by remember {
+        mutableStateOf(listOf(OpeningJournalLineDraft(), OpeningJournalLineDraft()))
+    }
+    var openingError by remember { mutableStateOf("") }
     val journalEntries = remember(refreshKey) { db.journalEntries() }
     val movements = remember(refreshKey) { db.stockMovements() }
     val vouchers = remember(refreshKey) { db.journalVouchers() }
@@ -4475,6 +4577,11 @@ private fun LedgerScreen(
                     selected = tab == "vouchers",
                     onClick = { tab = "vouchers" },
                     label = { Text("قيود اليومية اليدوية (${vouchers.size})") }
+                )
+                FilterChip(
+                    selected = tab == "opening",
+                    onClick = { tab = "opening" },
+                    label = { Text("سند قيد افتتاحي") }
                 )
             }
         }
@@ -4529,7 +4636,7 @@ private fun LedgerScreen(
                 }
             }
 
-            else -> items(vouchers, key = { it.id }) { jv ->
+            "vouchers" -> items(vouchers, key = { it.id }) { jv ->
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = SurfacePure,
@@ -4542,8 +4649,131 @@ private fun LedgerScreen(
                             Text("${money(jv.amount)} ر.ي", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = EmeraldPrimary)
                         }
                         Text(jv.description, style = MaterialTheme.typography.bodyMedium, color = InkDark)
-                        Text("من حـ/ ${jv.debitAccount} إلى حـ/ ${jv.creditAccount}", style = MaterialTheme.typography.bodySmall, color = InkMuted)
+                        if (jv.reference.startsWith("OPENING:")) {
+                            Text("قيد افتتاحي للسنة ${jv.reference.substringAfter(':')}", style = MaterialTheme.typography.labelSmall, color = Color(0xFF4338CA), fontWeight = FontWeight.Bold)
+                        } else if (jv.reference.startsWith("OPENING_CASH:")) {
+                            Text("قيد افتتاحي للصندوق (${jv.reference.substringAfter(':')})", style = MaterialTheme.typography.labelSmall, color = Color(0xFF4338CA), fontWeight = FontWeight.Bold)
+                        }
+                        Text("مدين: ${jv.debitAccount} • دائن: ${jv.creditAccount}", style = MaterialTheme.typography.bodySmall, color = InkMuted)
                         Text(jv.date, style = MaterialTheme.typography.bodySmall, color = InkMuted)
+                    }
+                }
+            }
+
+            "opening" -> item {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = SurfacePure,
+                    border = BorderStroke(1.dp, Color(0xFF4338CA).copy(alpha = 0.28f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("سند قيد افتتاحي متوازن", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color(0xFF4338CA))
+                        Text("أدخل أرصدة الحسابات المدينة والدائنة بعملة الأساس (الريال اليمني). يجب أن يتساوى الإجمالي، ويسمح النظام بقيد افتتاحي واحد فقط لكل سنة مالية. سجّل الصندوق حسب العملة من شاشة الخزينة ولا تضف حساب CASH هنا.", style = MaterialTheme.typography.bodySmall, color = InkMuted)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedTextField(
+                                value = openingYearText,
+                                onValueChange = { openingYearText = it },
+                                label = { Text("السنة المالية") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = openingDateText,
+                                onValueChange = { openingDateText = it },
+                                label = { Text("تاريخ القيد YYYY-MM-DD") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1.5f)
+                            )
+                        }
+                        OutlinedTextField(
+                            value = openingDescription,
+                            onValueChange = { openingDescription = it },
+                            label = { Text("بيان القيد") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        openingLines.forEachIndexed { index, line ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = SlateCanvas,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text("الحساب ${index + 1}", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                        IconButton(
+                                            enabled = openingLines.size > 2,
+                                            onClick = { openingLines = openingLines.filterIndexed { i, _ -> i != index } }
+                                        ) {
+                                            Icon(Icons.Default.Delete, contentDescription = "حذف الحساب", tint = DangerRed)
+                                        }
+                                    }
+                                    OutlinedTextField(
+                                        value = line.account,
+                                        onValueChange = { value -> openingLines = openingLines.mapIndexed { i, old -> if (i == index) old.copy(account = value) else old } },
+                                        label = { Text("اسم الحساب") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                        OutlinedTextField(
+                                            value = line.debit,
+                                            onValueChange = { value -> openingLines = openingLines.mapIndexed { i, old -> if (i == index) old.copy(debit = value, credit = if (value.isNotBlank()) "" else old.credit) else old } },
+                                            label = { Text("مدين") },
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        OutlinedTextField(
+                                            value = line.credit,
+                                            onValueChange = { value -> openingLines = openingLines.mapIndexed { i, old -> if (i == index) old.copy(credit = value, debit = if (value.isNotBlank()) "" else old.debit) else old } },
+                                            label = { Text("دائن") },
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        TextButton(onClick = { openingLines = openingLines + OpeningJournalLineDraft() }) {
+                            Icon(Icons.Default.Add, contentDescription = null)
+                            Text("إضافة حساب")
+                        }
+                        val debitTotal = openingLines.sumOf { it.debit.toDoubleOrNull()?.takeIf { value -> value.isFinite() && value > 0.0 } ?: 0.0 }
+                        val creditTotal = openingLines.sumOf { it.credit.toDoubleOrNull()?.takeIf { value -> value.isFinite() && value > 0.0 } ?: 0.0 }
+                        Text("إجمالي المدين: ${money(debitTotal)} ر.ي  •  إجمالي الدائن: ${money(creditTotal)} ر.ي", fontWeight = FontWeight.Bold, color = if (kotlin.math.abs(debitTotal - creditTotal) < 0.000001 && debitTotal > 0.0) EmeraldPrimary else DangerRed)
+                        if (openingError.isNotBlank()) {
+                            Text(openingError, color = DangerRed, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                        }
+                        Button(
+                            onClick = {
+                                val year = openingYearText.toIntOrNull()
+                                if (year == null) {
+                                    openingError = "أدخل سنة مالية صحيحة"
+                                    return@Button
+                                }
+                                val lines = openingLines.map { line ->
+                                    OpeningJournalLine(
+                                        account = line.account,
+                                        debit = line.debit.toDoubleOrNull() ?: Double.NaN,
+                                        credit = line.credit.toDoubleOrNull() ?: Double.NaN
+                                    )
+                                }
+                                runCatching {
+                                    db.createOpeningJournalVoucher(year, openingDateText.trim(), openingDescription, lines)
+                                }.onSuccess { number ->
+                                    openingError = ""
+                                    openingDescription = "الأرصدة الافتتاحية"
+                                    openingLines = listOf(OpeningJournalLineDraft(), OpeningJournalLineDraft())
+                                    onChanged("تم حفظ سند القيد الافتتاحي $number")
+                                }.onFailure {
+                                    openingError = it.message ?: "تعذر حفظ القيد الافتتاحي"
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("حفظ القيد الافتتاحي")
+                        }
                     }
                 }
             }

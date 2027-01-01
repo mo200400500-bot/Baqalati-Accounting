@@ -715,6 +715,12 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
         buildMap { while (c.moveToNext()) put(c.getString(0), c.getDouble(1)) }
     }
 
+    fun openingCashCurrencies(): Set<String> = readableDatabase.rawQuery(
+        "SELECT reference FROM journal_vouchers WHERE reference LIKE 'OPENING_CASH:%'", null
+    ).use { c ->
+        buildSet { while (c.moveToNext()) add(c.getString(0).substringAfter(':')) }
+    }
+
     fun products(): List<Product> {
         val unitsMap = allProductUnitsMap()
         return readableDatabase.rawQuery(
@@ -893,7 +899,7 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
                             id = c.getLong(0),
                             type = c.getString(1),
                             amount = c.getDouble(2),
-                            note = c.getString(3),
+                            note = c.getString(3).replace(" [OPENING_BALANCE]", ""),
                             date = c.getString(4),
                             partyName = c.getString(5),
                             partyType = c.getString(6),
@@ -1071,7 +1077,7 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
         val todayCostOfSales = db.scalar("SELECT COALESCE(SUM(cost_total),0) FROM invoices WHERE type='SALE' AND date(created_at)=date('now','localtime')")
         val todayManualOut = db.scalar("SELECT COALESCE(SUM(amount*exchange_rate),0) FROM cash_entries WHERE type='OUT' AND source='MANUAL' AND date(created_at)=date('now','localtime')")
         val todayRecordedExpenses = db.scalar("SELECT COALESCE(SUM(amount*exchange_rate),0) FROM expenses WHERE date(created_at)=date('now','localtime')")
-        val todayOtherIncome = db.scalar("SELECT COALESCE(SUM(amount*exchange_rate),0) FROM cash_entries WHERE type='IN' AND source='MANUAL' AND date(created_at)=date('now','localtime')")
+        val todayOtherIncome = db.scalar("SELECT COALESCE(SUM(amount*exchange_rate),0) FROM cash_entries WHERE type='IN' AND source='MANUAL' AND note NOT LIKE '%[OPENING_BALANCE]%' AND date(created_at)=date('now','localtime')")
         val todayExpenses = todayManualOut + todayRecordedExpenses
         return Dashboard(
             stockValue = db.scalar("SELECT COALESCE(SUM(qty*cost),0) FROM products WHERE active=1"),
@@ -1103,7 +1109,7 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
         val manualOut = total("SELECT COALESCE(SUM(amount*exchange_rate),0) FROM cash_entries WHERE type='OUT' AND source='MANUAL' AND date(created_at) BETWEEN date(?) AND date(?)")
         val recordedExpenses = total("SELECT COALESCE(SUM(amount*exchange_rate),0) FROM expenses WHERE date(created_at) BETWEEN date(?) AND date(?)")
         val expenses = manualOut + recordedExpenses
-        val otherIncome = total("SELECT COALESCE(SUM(amount*exchange_rate),0) FROM cash_entries WHERE type='IN' AND source='MANUAL' AND date(created_at) BETWEEN date(?) AND date(?)")
+        val otherIncome = total("SELECT COALESCE(SUM(amount*exchange_rate),0) FROM cash_entries WHERE type='IN' AND source='MANUAL' AND note NOT LIKE '%[OPENING_BALANCE]%' AND date(created_at) BETWEEN date(?) AND date(?)")
         val cashIn = total("SELECT COALESCE(SUM(amount*exchange_rate),0) FROM cash_entries WHERE type='IN' AND date(created_at) BETWEEN date(?) AND date(?)")
         val cashOut = total("SELECT COALESCE(SUM(amount*exchange_rate),0) FROM cash_entries WHERE type='OUT' AND date(created_at) BETWEEN date(?) AND date(?)")
         val debits = total("SELECT COALESCE(SUM(debit),0) FROM journal_entries WHERE date(created_at) BETWEEN date(?) AND date(?)")
@@ -1962,7 +1968,7 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
         db.beginTransaction()
         try {
             val stamp = now()
-            val number = "JV" + System.currentTimeMillis().toString()
+            val number = "JV${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(8)}"
             val voucherId = db.insertOrThrow("journal_vouchers", null, values {
                 put("number", number)
                 put("description", cleanDescription)
@@ -1981,18 +1987,159 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
         }
     }
 
+    /** Creates a balanced, multi-line opening journal voucher exactly once per fiscal year. */
+    fun createOpeningJournalVoucher(
+        fiscalYear: Int,
+        effectiveDate: String,
+        description: String,
+        lines: List<OpeningJournalLine>
+    ): String {
+        EmployeeLocalWriteGate.requireWrite("journal_vouchers", "INSERT")
+        EmployeeLocalWriteGate.requireWrite("journal_entries", "INSERT")
+        require(fiscalYear in 2000..2100) { "السنة المالية غير صحيحة" }
+        require(isValidIsoDate(effectiveDate) && effectiveDate.startsWith("$fiscalYear-")) {
+            "تاريخ القيد يجب أن يقع ضمن السنة المالية المحددة"
+        }
+        require(description.isNotBlank()) { "أدخل بيان القيد الافتتاحي" }
+        require(lines.size >= 2) { "أضف حسابين على الأقل للقيد الافتتاحي" }
+
+        val cleanLines = lines.map { line ->
+            val account = line.account.trim()
+            require(account.isNotBlank()) { "اسم الحساب لا يمكن أن يكون فارغاً" }
+            require(line.debit.isFinite() && line.credit.isFinite() && line.debit >= 0.0 && line.credit >= 0.0) {
+                "قيم المدين والدائن يجب أن تكون أرقاماً صحيحة غير سالبة"
+            }
+            require((line.debit > 0.0) xor (line.credit > 0.0)) {
+                "يجب إدخال مبلغ في جانب واحد فقط لكل حساب"
+            }
+            line.copy(account = account)
+        }
+        require(cleanLines.map { it.account.lowercase(Locale.US) }.distinct().size == cleanLines.size) {
+            "لا تكرر الحساب نفسه في القيد الافتتاحي؛ اجمع رصيده في سطر واحد"
+        }
+        val totalDebit = cleanLines.sumOf { it.debit }
+        val totalCredit = cleanLines.sumOf { it.credit }
+        require(totalDebit.isFinite() && totalCredit.isFinite() && totalDebit > 0.0) { "إجمالي القيد غير صالح" }
+        require(kotlin.math.abs(totalDebit - totalCredit) < 0.000001) { "القيد الافتتاحي غير متوازن: المدين لا يساوي الدائن" }
+
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            require(cleanLines.none { it.account.equals("CASH", ignoreCase = true) }) {
+                "سجّل رصيد الصندوق من شاشة الخزينة حسب العملة؛ لا تستخدم حساب CASH في القيد الافتتاحي العام"
+            }
+            val reference = "OPENING:$fiscalYear"
+            val alreadyExists = db.rawQuery(
+                "SELECT 1 FROM journal_vouchers WHERE reference=? LIMIT 1",
+                arrayOf(reference)
+            ).use { it.moveToFirst() }
+            require(!alreadyExists) { "يوجد قيد افتتاحي مسجل مسبقاً للسنة المالية $fiscalYear" }
+
+            val stamp = "$effectiveDate 00:00:00"
+            val number = "JV${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(8)}"
+            val voucherId = db.insertOrThrow("journal_vouchers", null, values {
+                put("number", number)
+                put("description", description.trim())
+                put("reference", reference)
+                put("created_at", stamp)
+            })
+            cleanLines.forEach { line ->
+                journal(db, "MANUAL_VOUCHER", voucherId, line.account, line.debit, line.credit, stamp)
+            }
+            assertBalanced(db, "MANUAL_VOUCHER", voucherId)
+            db.setTransactionSuccessful()
+            return number
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Initializes a currency cash balance once, before any cash movement exists for that currency. */
+    fun createOpeningCashBalance(amount: Double, currencyCode: String, exchangeRate: Double): String {
+        EmployeeLocalWriteGate.requireWrite("cash_accounts", "INSERT")
+        EmployeeLocalWriteGate.requireWrite("cash_accounts", "UPDATE")
+        EmployeeLocalWriteGate.requireCashEntryWrite("MANUAL", "IN", null)
+        EmployeeLocalWriteGate.requireWrite("journal_vouchers", "INSERT")
+        EmployeeLocalWriteGate.requireWrite("journal_entries", "INSERT")
+        require(amount.isFinite() && amount > 0.0) { "أدخل رصيداً افتتاحياً أكبر من صفر" }
+        validateCurrency(currencyCode, exchangeRate)
+        val baseAmount = amount * exchangeRate
+        require(baseAmount.isFinite() && baseAmount > 0.0) { "قيمة الرصيد المكافئة بالريال اليمني غير صالحة" }
+
+        val code = currencyCode.trim().uppercase(Locale.US)
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val existingBalance = db.rawQuery(
+                "SELECT balance FROM cash_accounts WHERE currency_code=?",
+                arrayOf(code)
+            ).use { if (it.moveToFirst()) it.getDouble(0) else 0.0 }
+            require(kotlin.math.abs(existingBalance) < 0.000001) {
+                "لا يمكن ضبط رصيد افتتاحي لأن للصندوق رصيداً حالياً بهذه العملة"
+            }
+            val hasHistory = db.rawQuery(
+                "SELECT 1 FROM cash_entries WHERE currency_code=? LIMIT 1",
+                arrayOf(code)
+            ).use { it.moveToFirst() }
+            require(!hasHistory) { "توجد حركات نقدية سابقة بهذه العملة؛ لا يمكن تسجيل رصيد افتتاحي فوقها" }
+
+            val hasCashInGeneralOpening = db.rawQuery(
+                """SELECT 1 FROM journal_vouchers v
+                   JOIN journal_entries e ON e.source='MANUAL_VOUCHER' AND e.source_id=v.id
+                   WHERE v.reference LIKE 'OPENING:%' AND upper(e.account)='CASH' LIMIT 1""",
+                null
+            ).use { it.moveToFirst() }
+            require(!hasCashInGeneralOpening) {
+                "يوجد حساب CASH في قيد افتتاحي عام؛ لا تسجل رصيد الصندوق مرة أخرى من هذه الشاشة"
+            }
+            val reference = "OPENING_CASH:$code"
+            val alreadyExists = db.rawQuery(
+                "SELECT 1 FROM journal_vouchers WHERE reference=? LIMIT 1",
+                arrayOf(reference)
+            ).use { it.moveToFirst() }
+            require(!alreadyExists) { "سبق تسجيل الرصيد الافتتاحي للصندوق بهذه العملة" }
+
+            val stamp = now()
+            val note = "رصيد افتتاحي للصندوق"
+            val cashEntryNote = "$note [OPENING_BALANCE]"
+            db.insertOrThrow("cash_entries", null, values {
+                put("type", "IN")
+                put("amount", amount)
+                put("note", cashEntryNote)
+                put("source", "MANUAL")
+                put("source_id", 0)
+                put("created_at", stamp)
+                put("currency_code", code)
+                put("exchange_rate", exchangeRate)
+            })
+            adjustCashAccount(db, code, amount)
+
+            val number = "JV${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(8)}"
+            val voucherId = db.insertOrThrow("journal_vouchers", null, values {
+                put("number", number)
+                put("description", "$note ($code)")
+                put("reference", reference)
+                put("created_at", stamp)
+            })
+            journal(db, "MANUAL_VOUCHER", voucherId, "CASH", baseAmount, 0.0, stamp)
+            journal(db, "MANUAL_VOUCHER", voucherId, "OPENING_EQUITY", 0.0, baseAmount, stamp)
+            assertBalanced(db, "MANUAL_VOUCHER", voucherId)
+            db.setTransactionSuccessful()
+            return number
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     fun journalVouchers(): List<JournalVoucher> =
         readableDatabase.rawQuery(
             """SELECT v.id,v.number,v.description,v.reference,v.created_at,
-                (SELECT account FROM journal_entries
-                 WHERE source='MANUAL_VOUCHER' AND source_id=v.id AND debit>0
-                 ORDER BY id LIMIT 1),
-                (SELECT account FROM journal_entries
-                 WHERE source='MANUAL_VOUCHER' AND source_id=v.id AND credit>0
-                 ORDER BY id LIMIT 1),
-                (SELECT debit FROM journal_entries
-                 WHERE source='MANUAL_VOUCHER' AND source_id=v.id AND debit>0
-                 ORDER BY id LIMIT 1)
+                (SELECT group_concat(account, '، ') FROM journal_entries
+                 WHERE source='MANUAL_VOUCHER' AND source_id=v.id AND debit>0),
+                (SELECT group_concat(account, '، ') FROM journal_entries
+                 WHERE source='MANUAL_VOUCHER' AND source_id=v.id AND credit>0),
+                (SELECT COALESCE(SUM(debit),0) FROM journal_entries
+                 WHERE source='MANUAL_VOUCHER' AND source_id=v.id)
                 FROM journal_vouchers v ORDER BY v.id DESC LIMIT 100""",
             null
         ).use { c ->
@@ -2445,6 +2592,12 @@ data class ExpenseEntry(
     val date: String,
     val currencyCode: String = "YER",
     val exchangeRate: Double = 1.0
+)
+
+data class OpeningJournalLine(
+    val account: String,
+    val debit: Double,
+    val credit: Double
 )
 
 data class JournalVoucher(
