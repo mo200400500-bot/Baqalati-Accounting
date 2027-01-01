@@ -33,7 +33,7 @@ class OpeningBalanceVoucherTest {
             effectiveDate = "2027-01-01",
             description = "الأرصدة الافتتاحية",
             lines = listOf(
-                OpeningJournalLine("CASH", 1500.0, 0.0),
+                OpeningJournalLine("BANK", 1500.0, 0.0),
                 OpeningJournalLine("INVENTORY", 500.0, 0.0),
                 OpeningJournalLine("OPENING_EQUITY", 0.0, 2000.0)
             )
