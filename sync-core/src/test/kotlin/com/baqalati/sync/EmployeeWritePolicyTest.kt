@@ -244,4 +244,20 @@ class EmployeeWritePolicyTest {
             "$role $operation on $entity should be $expected"
         )
     }
+    @Test fun localScreenAccessRespectsRoleCeilingsAndOverrides() {
+        assertTrue(EmployeeWritePolicy.canAccessScreen("OWNER", "settings"))
+        assertTrue(EmployeeWritePolicy.canAccessScreen("MANAGER", "currencies"))
+        assertTrue(EmployeeWritePolicy.canAccessScreen("ACCOUNTANT", "expenses"))
+        assertFalse(EmployeeWritePolicy.canAccessScreen("ACCOUNTANT", "products"))
+        assertTrue(EmployeeWritePolicy.canAccessScreen("CASHIER", "sale"))
+        assertFalse(EmployeeWritePolicy.canAccessScreen("CASHIER", "purchase"))
+        assertTrue(EmployeeWritePolicy.canAccessScreen("INVENTORY", "products"))
+        assertFalse(EmployeeWritePolicy.canAccessScreen("INVENTORY", "sale"))
+        assertTrue(EmployeeWritePolicy.canAccessScreen("VIEWER", "reports"))
+        assertTrue(EmployeeWritePolicy.canAccessScreen("CASHIER", "cloud"))
+        assertFalse(EmployeeWritePolicy.canAccessScreen("VIEWER", "cash"))
+        assertFalse(EmployeeWritePolicy.canAccessScreen("CASHIER", "sale", mapOf("invoices" to false)))
+        assertFalse(EmployeeWritePolicy.canAccessScreen("UNKNOWN", "home"))
+    }
+
 }

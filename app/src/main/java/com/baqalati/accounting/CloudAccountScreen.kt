@@ -59,9 +59,11 @@ internal fun CloudAccountScreen(db: BaqalatiDatabase, onMessage: (String) -> Uni
         message = "جارٍ الاتصال بالخادم..."
         executor.execute {
             val result = runCatching(block)
+            val finalMessage = result.getOrElse { "تعذر إكمال العملية: ${it.message ?: "خطأ اتصال"}" }
             androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
                 busy = false
-                message = result.getOrElse { "تعذر إكمال العملية: ${it.message ?: "خطأ اتصال"}" }
+                message = finalMessage
+                if (finalMessage.startsWith("تم ")) onMessage(finalMessage)
             }
         }
     }
@@ -82,6 +84,7 @@ internal fun CloudAccountScreen(db: BaqalatiDatabase, onMessage: (String) -> Uni
         runCloud {
             val active = BaqalatiCloud.activeSession(context) ?: error("سجّل الدخول مجدداً")
             val membership = BaqalatiCloud.findMembership(active)
+            if (membership != null) BaqalatiCloud.cacheMembership(context, active, membership)
             if (!cloudLinked) {
                 // Older installations predate the explicit flag. Confirm linkage only
                 // when the authenticated membership matches the exact stored org UUID.
@@ -158,6 +161,14 @@ internal fun CloudAccountScreen(db: BaqalatiDatabase, onMessage: (String) -> Uni
                                 // Only the device that creates the cloud organization seeds its local ledger.
                                 // Existing members must pull the organization's data before creating local snapshots.
                                 if (isNewOrganization) db.seedInitialSyncOutbox()
+                                BaqalatiCloud.cacheMembership(
+                                    context, current,
+                                    BaqalatiCloud.Membership(
+                                        organizationId = organization,
+                                        role = membership?.role ?: "OWNER",
+                                        permissions = membership?.permissions ?: org.json.JSONObject()
+                                    )
+                                )
                                 BaqalatiSyncWorker.schedule(context)
                                 BaqalatiSyncWorker.runNow(context)
                                 orgUuid = organization

@@ -635,6 +635,7 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
     }
 
     fun addCurrency(code: String, name: String, rateToYer: Double) {
+        EmployeeLocalWriteGate.requireWrite("currencies", "INSERT")
         val normalizedCode = code.trim().uppercase(Locale.US)
         require(normalizedCode.matches(Regex("^[A-Z][A-Z0-9]{2,7}$"))) { "رمز العملة يجب أن يكون من 3 إلى 8 أحرف/أرقام لاتينية ويبدأ بحرف" }
         require(name.isNotBlank() && name.trim().length <= 60) { "أدخل اسم عملة صحيحاً (حتى 60 حرفاً)" }
@@ -657,6 +658,7 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
     }
 
     fun setCurrencyActive(code: String, active: Boolean) {
+        EmployeeLocalWriteGate.requireWrite("currencies", "UPDATE")
         val normalizedCode = code.trim().uppercase(Locale.US)
         require(normalizedCode.isNotBlank()) { "رمز العملة غير صحيح" }
         require(normalizedCode != "YER" || active) { "لا يمكن تعطيل الريال اليمني لأنه العملة الأساسية للحسابات" }
@@ -689,6 +691,7 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
     }
 
     fun updateCurrencyRate(code: String, rateToYer: Double) {
+        EmployeeLocalWriteGate.requireWrite("currencies", "UPDATE")
         val normalizedCode = code.trim().uppercase(Locale.US)
         require(rateToYer.isFinite() && rateToYer > 0.0) { "سعر الصرف يجب أن يكون رقماً موجباً وصحيحاً" }
         val updated = writableDatabase.update("currencies", values { put("rate_to_yer", rateToYer) }, "code=?", arrayOf(normalizedCode))
@@ -1179,6 +1182,9 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
         category: String = "عام",
         extraUnits: List<ProductUnitDraft> = emptyList()
     ) {
+        EmployeeLocalWriteGate.requireWrite("products", "INSERT")
+        if (openingQty > 0.0) EmployeeLocalWriteGate.requireWrite("stock_movements", "INSERT")
+        if (extraUnits.isNotEmpty()) EmployeeLocalWriteGate.requireWrite("product_units", "INSERT")
         require(name.isNotBlank()) { "أدخل اسم الصنف" }
         require(cost.isFinite() && openingQty.isFinite() && minQty.isFinite() && cost >= 0 && openingQty >= 0 && minQty >= 0) {
             "التكلفة والكميات يجب أن تكون صفراً أو أكثر"
@@ -1240,6 +1246,7 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
         category: String = "عام",
         extraUnits: List<ProductUnitDraft> = emptyList()
     ) {
+        EmployeeLocalWriteGate.requireWrite("products", "UPDATE")
         require(name.isNotBlank()) { "أدخل اسم الصنف" }
         require(cost.isFinite() && qty.isFinite() && minQty.isFinite() && cost >= 0 && qty >= 0 && minQty >= 0) {
             "التكلفة والكميات يجب أن تكون صفراً أو أكثر"
@@ -1254,6 +1261,9 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
             }
             val oldStockValue = existing.first * existing.second
             val newStockValue = qty * cost
+            if (kotlin.math.abs(qty - existing.first) > 0.000001 ||
+                kotlin.math.abs(newStockValue - oldStockValue) > 0.000001
+            ) EmployeeLocalWriteGate.requireWrite("stock_movements", "INSERT")
             require(newStockValue.isFinite()) { "قيمة المخزون الجديدة خارج النطاق الحسابي" }
             val cleanSku = sku.trim()
             if (cleanSku.isNotEmpty()) {
@@ -1345,23 +1355,51 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
                 require(!c.moveToFirst()) { "باركود الوحدة مسجل مسبقاً لصنف آخر" }
             }
         }
-        db.delete("product_units", "product_id=?", arrayOf(productId.toString()))
-        normalized.forEach { (_, u) ->
-            db.insertOrThrow("product_units", null, values {
+        val existingUnits = db.rawQuery(
+            "SELECT id,unit_name FROM product_units WHERE product_id=?",
+            arrayOf(productId.toString())
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) add(cursor.getLong(0) to cursor.getString(1))
+            }
+        }
+        val requestedNames = normalized.map { it.first.lowercase(Locale.ROOT) }.toSet()
+        val removedUnits = existingUnits.filter { it.second.lowercase(Locale.ROOT) !in requestedNames }
+        if (removedUnits.isNotEmpty()) {
+            EmployeeLocalWriteGate.requireWrite("product_units", "DELETE")
+        }
+        normalized.forEach { (unitName, unitDraft) ->
+            val existing = existingUnits.firstOrNull {
+                it.second.equals(unitName, ignoreCase = true)
+            }
+            val unitValues = values {
                 put("product_id", productId)
-                put("unit_name", u.unitName)
-                put("factor", u.factor)
-                put("price", u.price)
-                put("barcode", u.barcode)
-            })
+                put("unit_name", unitDraft.unitName)
+                put("factor", unitDraft.factor)
+                put("price", unitDraft.price)
+                put("barcode", unitDraft.barcode)
+            }
+            if (existing == null) {
+                EmployeeLocalWriteGate.requireWrite("product_units", "INSERT")
+                db.insertOrThrow("product_units", null, unitValues)
+            } else {
+                EmployeeLocalWriteGate.requireWrite("product_units", "UPDATE")
+                db.update("product_units", unitValues, "id=?", arrayOf(existing.first.toString()))
+            }
+        }
+        removedUnits.forEach { (id, _) ->
+            db.delete("product_units", "id=?", arrayOf(id.toString()))
         }
     }
 
     fun deleteProduct(id: Long) {
+        EmployeeLocalWriteGate.requireWrite("products", "UPDATE")
         writableDatabase.update("products", values { put("active", 0) }, "id=?", arrayOf(id.toString()))
     }
 
     fun addParty(name: String, phone: String, type: String) {
+        EmployeeLocalWriteGate.requirePartyWrite(type)
+        EmployeeLocalWriteGate.requireWrite("party_balances", "INSERT")
         require(name.isNotBlank()) { "أدخل الاسم" }
         require(type == "CUSTOMER" || type == "SUPPLIER")
         val db = writableDatabase
@@ -1405,6 +1443,11 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
         currencyCode: String = "YER",
         exchangeRate: Double = 1.0
     ): String {
+        EmployeeLocalWriteGate.requireInvoiceWrite(type, "INSERT")
+        EmployeeLocalWriteGate.requireWrite("invoice_items", "INSERT")
+        EmployeeLocalWriteGate.requireWrite("stock_movements", "INSERT")
+        if (paid > 0.0) EmployeeLocalWriteGate.requireWrite("cash_entries", "INSERT")
+        EmployeeLocalWriteGate.requireWrite("party_balances", "UPDATE")
         require(type == "SALE" || type == "PURCHASE")
         require(lines.isNotEmpty()) { "أضف صنفاً واحداً على الأقل للفاتورة" }
         require(paid.isFinite() && paid >= 0) { "المبلغ المدفوع غير صحيح" }
@@ -1604,6 +1647,10 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
         currencyCode: String = "YER",
         exchangeRate: Double = 1.0
     ): String {
+        val invoiceTypeForAccess = readableDatabase.rawQuery(
+            "SELECT type FROM invoices WHERE id=?", arrayOf(invoiceId.toString())
+        ).use { c -> if (c.moveToFirst()) c.getString(0) else error("الفاتورة المطلوب تعديلها غير موجودة") }
+        EmployeeLocalWriteGate.requireInvoiceWrite(invoiceTypeForAccess, "UPDATE")
         require(lines.isNotEmpty()) { "أضف صنفاً واحداً على الأقل للفاتورة" }
         require(paid.isFinite() && paid >= 0) { "المبلغ المدفوع غير صحيح" }
         validateCurrency(currencyCode, exchangeRate)
@@ -1627,6 +1674,11 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
                     val createdAt = c.getString(7)
                 }
             }
+
+            EmployeeLocalWriteGate.requireWrite("cash_entries", "DELETE")
+            EmployeeLocalWriteGate.requireWrite("stock_movements", "DELETE")
+            EmployeeLocalWriteGate.requireWrite("journal_entries", "DELETE")
+            EmployeeLocalWriteGate.requireWrite("invoice_items", "DELETE")
 
             db.rawQuery(
                 """
@@ -1896,6 +1948,7 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
         creditAccount: String,
         amount: Double
     ): String {
+        EmployeeLocalWriteGate.requireWrite("journal_vouchers", "INSERT")
         val cleanDescription = description.trim()
         val cleanDebit = debitAccount.trim()
         val cleanCredit = creditAccount.trim()
@@ -1994,6 +2047,7 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
         require(note.isNotBlank() || partyId != null || externalEntity.isNotBlank()) { "أدخل البيان أو اختر الطرف" }
         validateCurrency(currencyCode, exchangeRate)
         require((amount * exchangeRate).isFinite()) { "المبلغ المكافئ بالريال اليمني خارج النطاق الحسابي" }
+        if (partyId == null) EmployeeLocalWriteGate.requireCashEntryWrite("MANUAL", type, null)
         val db = writableDatabase
         db.beginTransaction()
         try {
@@ -2018,6 +2072,7 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
                 if (amount > currencyBalance + 0.000001) error("المبلغ أكبر من رصيد الحساب بهذه العملة (${currencyBalance})")
                 partyType = party.first
                 resolvedPartyName = party.second
+                EmployeeLocalWriteGate.requireCashEntryWrite("SETTLEMENT", type, partyType)
                 db.execSQL("UPDATE parties SET balance=balance-? WHERE id=?", arrayOf(amount * exchangeRate, partyId))
                 db.execSQL("UPDATE party_balances SET balance=balance-? WHERE party_id=? AND currency_code=?", arrayOf(amount, partyId, currencyCode))
             }
@@ -2082,6 +2137,8 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
         currencyCode: String = "YER",
         exchangeRate: Double = 1.0
     ) {
+        EmployeeLocalWriteGate.requireWrite("expenses", "INSERT")
+        if (fromCash) EmployeeLocalWriteGate.requireWrite("cash_entries", "INSERT")
         require(title.isNotBlank()) { "أدخل بيان المصروف" }
         require(amount.isFinite() && amount > 0 && (amount * exchangeRate).isFinite()) { "مبلغ المصروف يجب أن يكون رقماً موجباً ضمن النطاق" }
         validateCurrency(currencyCode, exchangeRate)
@@ -2134,6 +2191,8 @@ class BaqalatiDatabase(context: Context, databaseName: String = "baqalati.db") :
     }
 
     fun closeFiscalYear(fiscalYear: Int, periodStart: String, periodEnd: String): Boolean {
+        EmployeeLocalWriteGate.requireWrite("annual_closings", "INSERT")
+        EmployeeLocalWriteGate.requireWrite("annual_opening_balances", "INSERT")
         require(fiscalYear in 2000..2100) { "السنة المالية غير صحيحة" }
         require(isValidIsoDate(periodStart) && isValidIsoDate(periodEnd)) { "صيغة فترة السنة غير صحيحة" }
         require(periodStart <= periodEnd) { "بداية الفترة يجب أن تسبق نهايتها" }

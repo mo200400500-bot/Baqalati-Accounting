@@ -19,6 +19,7 @@ internal object BaqalatiCloud {
     private val ANON_KEY: String get() = BuildConfig.SUPABASE_ANON_KEY.also { require(it.isNotBlank()) { "مفتاح Supabase العام غير مضبوط في إعدادات البناء" } }
     private const val PREFS = "baqalati_cloud_secure"
     private const val TOKEN = "session_blob"
+    private const val MEMBERSHIP_CACHE = "membership_blob"
     private const val KEY_ALIAS = "baqalati_cloud_session_v1"
     private val SESSION_LOCK = Any()
 
@@ -87,7 +88,7 @@ internal object BaqalatiCloud {
 
     fun clearSession(context: Context) {
         synchronized(SESSION_LOCK) {
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(TOKEN).apply()
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(TOKEN).remove(MEMBERSHIP_CACHE).apply()
         }
     }
 
@@ -133,6 +134,32 @@ internal object BaqalatiCloud {
             )
         } finally { conn.disconnect() }
     }
+
+    /** Stores the last server-verified membership encrypted for offline UI enforcement. */
+    fun cacheMembership(context: Context, session: Session, membership: Membership) {
+        val value = JSONObject()
+            .put("user_id", session.userId)
+            .put("organization_id", membership.organizationId)
+            .put("role", membership.role)
+            .put("permissions", membership.permissions)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(MEMBERSHIP_CACHE, encrypt(value.toString())).apply()
+    }
+
+    /** Returns only a cache entry matching both the signed-in user and this local organization. */
+    fun cachedMembership(context: Context, session: Session, organizationId: String): Membership? =
+        runCatching {
+            val blob = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(MEMBERSHIP_CACHE, null) ?: error("لا توجد عضوية محفوظة")
+            val value = JSONObject(decrypt(blob))
+            require(value.getString("user_id") == session.userId)
+            require(value.getString("organization_id") == organizationId)
+            Membership(
+                organizationId = value.getString("organization_id"),
+                role = value.getString("role"),
+                permissions = value.optJSONObject("permissions") ?: JSONObject()
+            )
+        }.getOrNull()
 
     fun registerDevice(session: Session, deviceUuid: String, deviceName: String) {
         request("POST", "/rest/v1/rpc/register_device",

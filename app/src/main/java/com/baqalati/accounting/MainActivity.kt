@@ -144,6 +144,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.FileProvider
 import com.baqalati.accounting.license.LicenseScreen
+import com.baqalati.sync.EmployeeWritePolicy
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.MultiFormatWriter
@@ -425,6 +428,13 @@ class MainActivity : ComponentActivity() {
         NotificationsHelper.ensureChannel(this)
         ensureAppVisible(this)
         database = BaqalatiDatabase(this)
+        val cloudLinked = database.isCloudLinked()
+        EmployeeLocalWriteGate.configure(
+            linked = cloudLinked,
+            activeRole = null,
+            entityOverrides = emptyMap(),
+            membershipVerified = !cloudLinked
+        )
         if (BaqalatiCloud.session(this) != null && database.organizationUuid().isNotBlank()) {
             BaqalatiSyncWorker.schedule(this)
             BaqalatiSyncWorker.runNow(this)
@@ -1475,6 +1485,88 @@ private fun BaqalatiApp(
     var showWhatsappDialog by remember { mutableStateOf(false) }
     var globalDialogError by remember { mutableStateOf("") }
     var globalBannerMessage by remember { mutableStateOf("") }
+    var membershipRefresh by remember { mutableIntStateOf(0) }
+    var employeeMembership by remember { mutableStateOf<BaqalatiCloud.Membership?>(null) }
+    var membershipLoading by remember { mutableStateOf(db.isCloudLinked()) }
+    var membershipError by remember { mutableStateOf("") }
+
+    LaunchedEffect(membershipRefresh) {
+        EmployeeLocalWriteGate.configure(
+            linked = db.isCloudLinked(),
+            activeRole = null,
+            entityOverrides = emptyMap(),
+            membershipVerified = !db.isCloudLinked()
+        )
+        if (!db.isCloudLinked()) {
+            employeeMembership = null
+            membershipError = ""
+            membershipLoading = false
+            return@LaunchedEffect
+        }
+        membershipLoading = true
+        membershipError = ""
+        val localOrganization = db.organizationUuid()
+        val session = BaqalatiCloud.session(context)
+        if (session == null) {
+            employeeMembership = null
+            membershipError = "يلزم تسجيل الدخول للتحقق من صلاحيات المنشأة"
+            EmployeeLocalWriteGate.configure(true, null, emptyMap(), false)
+            membershipLoading = false
+            return@LaunchedEffect
+        }
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                val active = BaqalatiCloud.activeSession(context) ?: error("انتهت الجلسة")
+                val membership = BaqalatiCloud.findMembership(active)
+                    ?: error("لا توجد عضوية نشطة لهذا الحساب")
+                require(com.baqalati.sync.SyncEntityPolicy.isSameOrganization(
+                    localOrganization, membership.organizationId
+                )) { "عضوية الحساب لا تطابق المنشأة المحلية" }
+                BaqalatiCloud.cacheMembership(context, active, membership)
+                membership
+            }.recoverCatching {
+                BaqalatiCloud.cachedMembership(context, session, localOrganization)
+                    ?: throw it
+            }
+        }
+        employeeMembership = result.getOrNull()
+        val resolvedMembership = result.getOrNull()
+        val resolvedOverrides = buildMap {
+            val permissions = resolvedMembership?.permissions ?: return@buildMap
+            val keys = permissions.keys()
+            while (keys.hasNext()) {
+                val entity = keys.next()
+                val configured = permissions.optJSONObject(entity)
+                if (configured?.has("write") == true) put(entity, configured.optBoolean("write"))
+            }
+        }
+        EmployeeLocalWriteGate.configure(
+            linked = true,
+            activeRole = resolvedMembership?.role,
+            entityOverrides = resolvedOverrides,
+            membershipVerified = resolvedMembership != null
+        )
+        membershipError = result.exceptionOrNull()?.message.orEmpty()
+        membershipLoading = false
+    }
+
+    val cloudRestricted = db.isCloudLinked()
+    val employeeOverrides = remember(employeeMembership) {
+        buildMap {
+            val permissions = employeeMembership?.permissions ?: return@buildMap
+            val keys = permissions.keys()
+            while (keys.hasNext()) {
+                val entity = keys.next()
+                val configured = permissions.optJSONObject(entity)
+                if (configured?.has("write") == true) put(entity, configured.optBoolean("write"))
+            }
+        }
+    }
+    fun canOpenEmployeeRoute(route: String): Boolean {
+        if (!cloudRestricted) return true
+        val membership = employeeMembership ?: return route == "home" || route == "cloud"
+        return EmployeeWritePolicy.canAccessScreen(membership.role, route, employeeOverrides)
+    }
 
     val navItems = remember {
         listOf(
@@ -1487,8 +1579,23 @@ private fun BaqalatiApp(
             NavItem("expenses", "المصروفات", Icons.Default.Payments),
             NavItem("ledger", "القيود", Icons.Default.ReceiptLong),
             NavItem("reports", "التقارير", Icons.Default.TrendingUp),
-            NavItem("settings", "الضبط", Icons.Default.Settings)
+            NavItem("settings", "الضبط", Icons.Default.Settings),
+            NavItem("cloud", "الحساب السحابي", Icons.Default.Cloud)
         )
+    }
+
+    val visibleNavItems = navItems.filter { canOpenEmployeeRoute(it.route) }
+    LaunchedEffect(screen, cloudRestricted, employeeMembership, membershipLoading) {
+        if (!canOpenEmployeeRoute(screen)) {
+            screen = "home"
+            editingInvoiceId = null
+            statementParty = null
+            globalBannerMessage = if (membershipLoading) {
+                "جارٍ التحقق من عضوية الموظف..."
+            } else {
+                membershipError.ifBlank { "ليس لديك صلاحية فتح هذه الشاشة" }
+            }
+        }
     }
 
     val summary = remember(refresh) { db.dashboard() }
@@ -1553,7 +1660,18 @@ private fun BaqalatiApp(
                 }
             }
 
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            if (!canOpenEmployeeRoute(screen)) {
+                Card(Modifier.weight(1f).fillMaxWidth()) {
+                    Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("الوصول مقيّد", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text(
+                            if (membershipLoading) "جارٍ التحقق من صلاحيات العضوية..."
+                            else membershipError.ifBlank { "هذا الدور لا يملك صلاحية فتح هذه الشاشة." }
+                        )
+                        OutlinedButton(onClick = { membershipRefresh++ }) { Text("إعادة التحقق") }
+                    }
+                }
+            } else Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when (screen) {
                     "home" -> DashboardScreen(
                         summary = summary,
@@ -1561,13 +1679,18 @@ private fun BaqalatiApp(
                         refreshKey = refresh,
                         isWideScreen = isWideScreen,
                         onNavigate = { target ->
-                            if (target != "sale" && target != "purchase") editingInvoiceId = null
-                            if (target != "statement") statementParty = null
-                            screen = target
+                            if (canOpenEmployeeRoute(target)) {
+                                if (target != "sale" && target != "purchase") editingInvoiceId = null
+                                if (target != "statement") statementParty = null
+                                screen = target
+                            } else globalBannerMessage = "ليس لديك صلاحية فتح هذه الشاشة"
                         },
                         onEditInvoice = { invoice ->
-                            editingInvoiceId = invoice.id
-                            screen = if (invoice.type == "PURCHASE") "purchase" else "sale"
+                            val target = if (invoice.type == "PURCHASE") "purchase" else "sale"
+                            if (canOpenEmployeeRoute(target)) {
+                                editingInvoiceId = invoice.id
+                                screen = target
+                            } else globalBannerMessage = "ليس لديك صلاحية تعديل هذه الفاتورة"
                         }
                     )
 
@@ -1695,7 +1818,10 @@ private fun BaqalatiApp(
                         onCurrencies = { screen = "currencies" }
                     )
                     "currencies" -> CurrencySettingsScreen(db = db, refreshKey = refresh, onChanged = { msg -> refresh++; globalBannerMessage = msg })
-                    "cloud" -> CloudAccountScreen(db = db, onMessage = { msg -> globalBannerMessage = msg })
+                    "cloud" -> CloudAccountScreen(db = db, onMessage = { msg ->
+                        globalBannerMessage = msg
+                        membershipRefresh++
+                    })
                     "backup" -> BackupScreen(db = db, onSaved = { msg -> refresh++; globalBannerMessage = msg })
                     "license" -> LicenseScreen(onLicenseActivated = { globalBannerMessage = "تم تحديث حالة الترخيص"; refresh++ })
                     "annual" -> AnnualClosingScreen(db = db, onSaved = { msg -> refresh++; globalBannerMessage = msg })
@@ -1755,7 +1881,7 @@ private fun BaqalatiApp(
                         color = InkMuted
                     )
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                    navItems.forEach { item ->
+                    visibleNavItems.forEach { item ->
                         NavigationDrawerItem(
                             icon = { Icon(item.icon, contentDescription = null) },
                             label = { Text(item.label) },
@@ -1768,6 +1894,7 @@ private fun BaqalatiApp(
                             }
                         )
                     }
+                    if (!cloudRestricted || employeeMembership?.role in setOf("OWNER", "MANAGER")) {
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                     NavigationDrawerItem(
                         icon = { Icon(Icons.Default.Storefront, contentDescription = null) },
@@ -1854,15 +1981,17 @@ private fun BaqalatiApp(
                         }
                     },
                     actions = {
-                        IconButton(onClick = { showBrandingDialog = true }) {
-                            Icon(Icons.Default.Storefront, contentDescription = "بيانات المتجر")
-                        }
-                        IconButton(onClick = {
-                            screen = "settings"
-                            editingInvoiceId = null
-                            statementParty = null
-                        }) {
-                            Icon(Icons.Default.MoreVert, contentDescription = "الضبط والإعدادات")
+                        if (!cloudRestricted || employeeMembership?.role in setOf("OWNER", "MANAGER")) {
+                            IconButton(onClick = { showBrandingDialog = true }) {
+                                Icon(Icons.Default.Storefront, contentDescription = "بيانات المتجر")
+                            }
+                            IconButton(onClick = {
+                                screen = "settings"
+                                editingInvoiceId = null
+                                statementParty = null
+                            }) {
+                                Icon(Icons.Default.MoreVert, contentDescription = "الضبط والإعدادات")
+                            }
                         }
                         IconButton(onClick = { refresh++ }) {
                             Icon(Icons.Default.Refresh, contentDescription = "تحديث")
@@ -1886,7 +2015,7 @@ private fun BaqalatiApp(
                         NavItem("reports", "التقارير", Icons.Default.TrendingUp)
                     )
                     NavigationBar(containerColor = SurfacePure) {
-                        quickTabs.forEach { item ->
+                        quickTabs.filter { canOpenEmployeeRoute(it.route) }.forEach { item ->
                             NavigationBarItem(
                                 selected = screen == item.route,
                                 onClick = {
@@ -1908,7 +2037,7 @@ private fun BaqalatiApp(
                         containerColor = SurfacePure,
                         modifier = Modifier.fillMaxHeight()
                     ) {
-                        navItems.forEach { item ->
+                        visibleNavItems.forEach { item ->
                             NavigationRailItem(
                                 selected = screen == item.route,
                                 onClick = {

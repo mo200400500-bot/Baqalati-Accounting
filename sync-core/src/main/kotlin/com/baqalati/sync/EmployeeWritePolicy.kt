@@ -64,6 +64,43 @@ object EmployeeWritePolicy {
         return overrides[normalizedEntity] != false
     }
 
+    /** Local navigation boundary. Server authorization remains authoritative. */
+    fun canAccessScreen(
+        role: String?,
+        screen: String,
+        overrides: Map<String, Boolean> = emptyMap()
+    ): Boolean {
+        val normalizedRole = role?.trim()?.uppercase().orEmpty()
+        val normalizedScreen = screen.trim().lowercase()
+        if (normalizedScreen == "cloud") {
+            return normalizedRole in setOf("OWNER", "MANAGER", "ACCOUNTANT", "CASHIER", "INVENTORY", "VIEWER")
+        }
+        if (normalizedRole in setOf("OWNER", "MANAGER")) return true
+
+        val screenEntity = when (normalizedScreen) {
+            "products" -> "products"
+            "parties", "statement" -> "parties"
+            "sale", "purchase" -> "invoices"
+            "cash" -> "cash_entries"
+            "expenses" -> "expenses"
+            "annual" -> "annual_closings"
+            else -> null
+        }
+        val roleScreens = when (normalizedRole) {
+            "ACCOUNTANT" -> setOf("home", "parties", "statement", "sale", "purchase", "cash",
+                "expenses", "ledger", "reports", "annual")
+            "CASHIER" -> setOf("home", "parties", "statement", "sale", "cash")
+            "INVENTORY" -> setOf("home", "products", "ledger")
+            "VIEWER" -> setOf("home", "statement", "ledger", "reports")
+            else -> emptySet()
+        }
+        if (normalizedScreen !in roleScreens) return false
+        // A read-only override currently hides the affected operational screen rather
+        // than exposing write controls. This is deliberately fail-closed until each
+        // screen supports a fully read-only presentation mode.
+        return screenEntity == null || canWrite(normalizedRole, screenEntity, "INSERT", overrides)
+    }
+
     fun isCashEntrySourceAllowed(role: String?, source: String?): Boolean {
         val normalizedRole = role?.trim()?.uppercase().orEmpty()
         val normalizedSource = source?.trim()?.uppercase().orEmpty()

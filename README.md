@@ -4,7 +4,7 @@
 
 ## حالة المصدر في هذه الحزمة
 - التطبيق: `0.9.6-alpha` (`versionCode=19`).
-- قاعدة SQLite: الإصدار `15`.
+- قاعدة SQLite: الإصدار `16`.
 - Android/Kotlin/Jetpack Compose، وSQLite عبر `SQLiteOpenHelper`.
 - بناء Android عبر GitHub Actions باستخدام Java 17 وGradle 8.11.1.
 - نطاق المنتج: قاعدة محلية واحدة لمنشأة واحدة، مع أعضاء وأجهزة متعددة؛ لا يوجد مفهوم فروع أو منشآت متعددة داخل قاعدة محلية واحدة.
