@@ -1952,6 +1952,7 @@ private fun BaqalatiApp(
                 }
             }
         }
+    }
     ) {
         Scaffold(
             topBar = {
